@@ -15,7 +15,7 @@ export const INDEPENDENT_ASSESSMENT_PROMPT = `
 1) horse_marks / jockey_marks / partnership_marks: 馬能力・騎手実績・人馬相性をそれぞれ独立評価。根拠不足は「不明」。
 2) scenario_decision: 主展開（slow/middle/high）・隊列・想定上位・覆る条件。
 3) final_marks: 1-2と数理予想を突き合わせて最終印を決定（数理順位と変えた馬は理由を明記）。
-4) ai_bet_decision / ai_bet_picks: "bet" または "skip"。買い目は適用ルール（3連複ベース1,000円・最大10点、自信時は馬連/馬単/3連単可）に従う。重複なし。見送りなら []。数理予想から変更・維持した理由を ai_bet_reason に書く。
+4) ai_bet_decision / ai_bet_picks: "bet" または "skip"。これは仮想比較レーン（real_money:false）であり、name_onlyや一部項目（斤量・馬体重等）の欠測だけを理由に一律 skip にしない。予想根拠が成立すれば "bet" とし、買い目は適用ルール（3連複ベース1,000円・最大10点、自信時は馬連/馬単/3連単可）に従う。重複なし。本当に混戦・根拠薄弱な場合のみ "skip"（[]）。数理予想から変更・維持した理由を ai_bet_reason に書く。
 フィールド:
 horse_marks:[{horse_number,mark,reason,evidence_ids:[]}],
 jockey_marks:[{horse_number,mark,reason,evidence_ids:[],sample_size:null|整数}],

@@ -38,7 +38,7 @@ export async function dailyStateExport(repo: Repository, now: string): Promise<R
   const today = jst(now);
   const yesterday = previousJst(now);
   const names = [
-    "races", "race_entries", "horses", "jockeys", "predictions",
+    "races", "course_layouts", "tracks", "race_entries", "horses", "jockeys", "predictions",
     "horse_evaluations", "recommendations", "reference_plans",
     "reference_adoptions", "prediction_adoptions", "virtual_bets",
     "race_results", "payouts", "settlements", "reviews",
@@ -56,8 +56,13 @@ export async function dailyStateExport(repo: Repository, now: string): Promise<R
     const predictions = db.predictions.filter((p) => p.race_id === raceId && p.status === "locked");
     const result = db.race_results.filter((r) => r.race_id === raceId).sort(byRevision)[0];
     const bets = db.virtual_bets.filter((b) => b.race_id === raceId);
+    const course = db.course_layouts.find((c) => c.course_id === race.course_id);
+    const trackName = db.tracks.find((t) => t.track_id === course?.track_id)?.name ?? null;
     return {
-      race: pick(race, ["race_id", "race_date_jst", "race_number", "name", "jurisdiction", "scheduled_start_at", "status", "source", "is_estimated", "evidence_json"]),
+      race: {
+        ...pick(race, ["race_id", "race_date_jst", "race_number", "name", "jurisdiction", "scheduled_start_at", "status", "source", "is_estimated", "evidence_json"]),
+        track_name: trackName,
+      },
       entries: db.race_entries.filter((e) => e.race_id === raceId).map((e) => ({
         ...pick(e, ["entry_id", "horse_id", "jockey_id", "horse_number", "draw_number", "carried_weight_kg", "status", "source", "evidence_json"]),
         horse_name: db.horses.find((h) => h.horse_id === e.horse_id)?.horse_name ?? null,

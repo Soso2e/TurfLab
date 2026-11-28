@@ -62,6 +62,7 @@ describe("daily state snapshot", () => {
     expect(records[1].personal_bets).toHaveLength(1);
     expect(records[1].predictions).toHaveLength(1);
     expect(records[1].official_result).toBeTruthy();
+    expect((records[1].race as Record<string, unknown>).track_name).toBe(data.tracks![0].name);
     expect(await repo.list("virtual_bets")).toEqual(before);
   });
 });
