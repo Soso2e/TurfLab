@@ -48,13 +48,15 @@ export function probabilities(horses: Horse[], weights: number[]): Map<number, n
 
 const usable = (s: Sample) => s.horses.length >= 2 && s.winners.some((w) => s.horses.some((h) => h.number === w));
 
-/** Conditional logit, pulled toward the prior so a thin sample stays near it. */
+/** Conditional logit, pulled toward the scale-calibrated prior so a thin sample stays calibrated. */
 export function fitWeights(samples: Sample[], ridge = 0.5, steps = 300, rate = 0.05): number[] {
-  const weights = [...PRIOR_WEIGHTS];
   const train = samples.filter(usable);
-  if (!train.length) return weights;
+  if (!train.length) return [...PRIOR_WEIGHTS];
+  const scale = Math.min(1, fitScale(train));
+  const prior = PRIOR_WEIGHTS.map((w) => w * scale);
+  const weights = [...prior];
   for (let step = 0; step < steps; step++) {
-    const gradient = weights.map((w, i) => -ridge * (w - PRIOR_WEIGHTS[i]));
+    const gradient = weights.map((w, i) => -ridge * (w - prior[i]));
     for (const race of train) {
       const p = probabilities(race.horses, weights);
       const winners = race.winners.filter((w) => p.has(w));
@@ -74,7 +76,7 @@ export function fitScale(samples: Sample[]): number {
   const train = samples.filter(usable);
   let best = 1;
   let bestLoss = Infinity;
-  for (const scale of [0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2, 3]) {
+  for (const scale of [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 1, 1.25, 1.5, 2]) {
     const loss = train.reduce((sum, s) => sum + raceLoss(s, PRIOR_WEIGHTS.map((w) => w * scale)), 0);
     if (loss < bestLoss) { bestLoss = loss; best = scale; }
   }

@@ -9,7 +9,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { obj, type Row } from "../packages/shared/src/domain";
 import {
-  compareStrategies, fitWeights, learningReport, MIN_TRAIN_RACES, outcomeSamples,
+  compareStrategies, fitScale, fitWeights, learningReport, MIN_TRAIN_RACES, outcomeSamples,
   planBreakdown, planOutcomeDetailed, PRIOR_WEIGHTS,
 } from "./lab-learning";
 import { SELECTIVE_DAILY_BUDGET_YEN, selectivePlan } from "./bet-plans";
@@ -72,7 +72,7 @@ export async function offlineLearningReport(exchange: string, now: string): Prom
     if (!result) continue;
     const earlier = allSamples.filter((s) => s.date < day);
     const calibrated = earlier.length >= MIN_TRAIN_RACES;
-    const weights = calibrated ? fitWeights(earlier) : PRIOR_WEIGHTS;
+    const weights = calibrated ? fitWeights(earlier) : PRIOR_WEIGHTS.map((w) => w * fitScale(earlier));
     const spent = spentByDay.get(day) ?? 0;
     const sel = selectivePlan(lab, odds.get(rid) ?? null, weights, calibrated, now, {
       remainingDailyBudgetYen: Math.max(0, SELECTIVE_DAILY_BUDGET_YEN - spent),

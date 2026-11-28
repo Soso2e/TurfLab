@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Row } from "../packages/shared/src/domain";
 import {
-  evCandidates, evPlan, EV_BUDGET_YEN, HIT_BUDGET_YEN, hitPlan, SELECTIVE_MAX_RACE_YEN,
+  evCandidates, evPlan, EV_BUDGET_YEN, EV_MAX_ODDS, HIT_BUDGET_YEN, hitPlan, SELECTIVE_MAX_RACE_YEN,
   selectivePlan, simulateOrders, ticketKey,
 } from "../scripts/bet-plans";
 import { PRIOR_WEIGHTS } from "../scripts/lab-learning";
@@ -27,32 +27,41 @@ it("simulates reproducible place probabilities that add up", () => {
   expect(ticketKey("exacta", [3, 1])).toBe("exacta:3-1");
 });
 
-it("fixes a 600-yen hit plan from the ranking without odds", () => {
+it("fixes a focused 300-yen top-anchor hit plan from the ranking without odds", () => {
   const plan = hitPlan(record, PRIOR_WEIGHTS, false, "2026-11-11T01:00:00Z");
   const picks = plan.picks as Row[];
-  expect(plan).toMatchObject({ plan_lane: "hit", odds_used: false, budget_yen: HIT_BUDGET_YEN });
-  expect(picks.reduce((s, p) => s + Number(p.amount_yen), 0)).toBe(600);
-  expect(new Set(picks.map((p) => p.ticket_type))).toEqual(new Set(["wide", "quinella", "exacta", "trio", "trifecta"]));
-  // The top-rated horse anchors the likeliest combinations.
-  expect(picks.find((p) => p.ticket_type === "exacta")!.selections_json).toEqual([1, 2]);
+  expect(plan).toMatchObject({ plan_lane: "hit", plan_version: "hit-plan-v3", odds_used: false, budget_yen: HIT_BUDGET_YEN });
+  expect(picks.reduce((s, p) => s + Number(p.amount_yen), 0)).toBe(300);
+  expect(picks.map((p) => p.ticket_type)).toEqual(["win", "place", "wide"]);
+  expect(picks[0].selections_json).toEqual([1]);
+  expect(picks[1].selections_json).toEqual([1]);
+  expect(picks[2].selections_json).toEqual([1, 2]);
   expect(JSON.stringify(plan)).not.toContain("odds\":");
 });
 
-it("buys only positive-EV lines within 400 yen before the start", () => {
+it("buys only positive-EV lines within 400 yen and EV_MAX_ODDS before the start", () => {
   const candidates = evCandidates(record, PRIOR_WEIGHTS);
   expect(candidates.length).toBeGreaterThan(0);
   const odds = {
     checked_at: "2026-11-11T05:30:00Z",
-    win_odds: [1, 2, 3, 4, 5].map((n) => ({ horse_number: n, odds: n === 3 ? 30 : 1.5 })),
-    combo_odds: candidates.map((c) => ({ ...c, odds: 100 })),
+    win_odds: [
+      { horse_number: 1, odds: 2.8 },
+      { horse_number: 2, odds: 4.5 },
+      { horse_number: 3, odds: 10.0 },
+      { horse_number: 4, odds: 20.0 },
+      { horse_number: 5, odds: 50.0 },
+    ],
+    combo_odds: candidates.map((c) => ({ ...c, odds: c.ticket_type === "trifecta" ? 80 : 12 })),
   };
   const plan = evPlan(record, odds, PRIOR_WEIGHTS, false, "2026-11-11T05:31:00Z");
   const picks = plan.picks as Row[];
-  expect(plan).toMatchObject({ plan_lane: "ev", budget_yen: EV_BUDGET_YEN });
+  expect(plan).toMatchObject({ plan_lane: "ev", plan_version: "ev-plan-v4", budget_yen: EV_BUDGET_YEN, max_odds: EV_MAX_ODDS, market_anchored: true });
+  expect(picks.length).toBeGreaterThan(0);
   expect(picks.length).toBeLessThanOrEqual(4);
   expect(picks.reduce((s, p) => s + Number(p.amount_yen), 0)).toBeLessThanOrEqual(400);
   expect(picks.every((p) => Number(p.ev) >= 1.1)).toBe(true);
-  expect(picks.every((p) => Number(p.odds) === 100)).toBe(true);
+  expect(picks.every((p) => Number(p.odds) <= EV_MAX_ODDS)).toBe(true);
+  expect(picks.every((p) => p.ticket_type !== "trifecta")).toBe(true);
   expect(picks.every((p) => p.odds_checked_at === odds.checked_at)).toBe(true);
   const none = evPlan(record, { win_odds: odds.win_odds.map((q) => ({ ...q, odds: 1.1 })) }, PRIOR_WEIGHTS, false, "x");
   expect(none.picks).toEqual([]);
@@ -77,7 +86,7 @@ it("merges stored runs into a history answer; a search only fills empty fields",
   expect(horses[1]).toMatchObject({ horse_number: 2, recent_runs: [] });
 });
 
-it("never picks win bets in evPlan and includes trifecta candidates", () => {
+it("caps longshot odds and excludes trifecta in evPlan while allowing value win bets", () => {
   const longshotRecord: Row = {
     race_id: "r2", saved_at: "2026-11-15T01:00:00Z", confidence: 0.76,
     evaluations: Array.from({ length: 18 }, (_, i) => ({
@@ -95,14 +104,15 @@ it("never picks win bets in evPlan and includes trifecta candidates", () => {
     checked_at: "2026-11-15T05:40:00Z",
     win_odds: Array.from({ length: 18 }, (_, i) => ({
       horse_number: i + 1,
-      odds: i === 0 ? 2.5 : 45,
+      odds: i === 0 ? 3.5 : 45,
     })),
     combo_odds: candidates.map((c) => ({ ...c, odds: c.ticket_type === "trifecta" ? 300 : 40 })),
   };
   const plan = evPlan(longshotRecord, odds, PRIOR_WEIGHTS, true, "2026-11-15T05:42:00Z");
   const picks = plan.picks as Row[];
-  expect(picks.length).toBeGreaterThan(0);
-  expect(picks.every((p) => p.ticket_type !== "win")).toBe(true);
+  expect(picks.every((p) => Number(p.odds) <= EV_MAX_ODDS)).toBe(true);
+  expect(picks.every((p) => p.ticket_type !== "trifecta")).toBe(true);
+  expect(picks.some((p) => p.ticket_type === "win" && (p.selections_json as number[])[0] === 1)).toBe(true);
 });
 
 it("uses AI-selected formation picks in hitPlan within 600 yen and excludes win bets", () => {

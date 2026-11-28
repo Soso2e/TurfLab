@@ -2481,7 +2481,10 @@ ${alreadyNos.length ? `すでに取得済みの競走番号: ${alreadyNos.join("
           // is re-submitted from disk instead of spending another CLI call.
           let document = await this.savedResult(key);
           if (!document && !process.env.VITEST && race.jurisdiction === "NAR") {
-            const trackName = String(race.track_name ?? race.track ?? "").replace(/競馬場$/, "");
+            const rawTrack = String(
+              race.track_name ?? race.track ?? (await this.raceRef(raceDay, key))?.track ?? "",
+            );
+            const trackName = normalizeTrackName(rawTrack);
             const babaCode = NAR_BABA_CODES[trackName];
             const raceNo = Number(race.race_number ?? 0);
             if (babaCode && raceNo >= 1) {

@@ -16,11 +16,8 @@ export const MC_TRIALS = 20000;
 export const HIT_BUDGET_YEN = 600;
 export const EV_BUDGET_YEN = 400;
 export const EV_MIN = 1.1;
+export const EV_MAX_ODDS = 15;
 const UNIT = 100;
-/** Points per ticket type in the hit plan (6 x 100 yen = 600 yen). */
-const HIT_POINTS: [string, number][] = [
-  ["wide", 1], ["quinella", 1], ["exacta", 1], ["trio", 2], ["trifecta", 1],
-];
 /** Combinations whose odds the pre-race check asks for. */
 const EV_CANDIDATES: [string, number][] = [
   ["wide", 4], ["quinella", 3], ["exacta", 3], ["trio", 3], ["trifecta", 3],
@@ -134,23 +131,35 @@ function aiHitPicks(record: Row, p: Map<number, number>, mc: OrderProbabilities)
   return [...merged.values()];
 }
 
-/** Stage 3: AI-selected formation/combination picks (falling back to the likeliest model picks), 600 yen, no odds. */
+function focusedHitFallback(record: Row, p: Map<number, number>, mc: OrderProbabilities, weights: number[]): Row[] {
+  const ranked = rankedHorses(record, weights);
+  if (ranked.length < 2) return [];
+  const h1 = ranked[0].number;
+  const h2 = ranked[1].number;
+  const pair = [h1, h2].sort((a, b) => a - b);
+  return [
+    { ticket_type: "win", selections_json: [h1], probability: round(p.get(h1) ?? 0), amount_yen: UNIT },
+    { ticket_type: "place", selections_json: [h1], probability: round(mc.top3[String(h1)] ?? 0), amount_yen: UNIT },
+    { ticket_type: "wide", selections_json: pair, probability: round(mc.tickets[ticketKey("wide", pair)] ?? 0), amount_yen: UNIT },
+  ];
+}
+
+/** Stage 3: AI-selected formation/combination picks (falling back to focused top-anchor 300 yen), max 600 yen, no odds. */
 export function hitPlan(record: Row, weights: number[], calibrated: boolean, now: string): Row {
   const { p, mc } = model(record, weights);
   const fromAi = aiHitPicks(record, p, mc);
   // An explicit structured AI decision is authoritative for the AI lane:
-  // never replace a skip or invalid/empty suggestion with six model tickets.
+  // never replace a skip or invalid/empty suggestion with model tickets.
   const aiDecision = obj(record.independent_assessment ?? {}).ai_bet_decision;
   const aiControlled = aiDecision === "bet" || aiDecision === "skip";
   const picks = aiControlled
     ? (aiDecision === "skip" ? [] : fromAi)
     : fromAi.length
       ? fromAi
-      : HIT_POINTS.flatMap(([type, count]) => best(mc, type, count))
-        .map((pick) => ({ ...pick, amount_yen: UNIT }));
+      : focusedHitFallback(record, p, mc, weights);
   const stake = picks.reduce((s, x) => s + Number(x.amount_yen), 0);
   return {
-    schema_version: "1", plan_version: "hit-plan-v2", plan_lane: "hit",
+    schema_version: "1", plan_version: "hit-plan-v3", plan_lane: "hit",
     lane: "lab", adopted: false, real_money: false,
     race_id: record.race_id!, fixed_at: now, record_saved_at: record.saved_at ?? null,
     budget_yen: HIT_BUDGET_YEN, odds_used: false, calibrated,
@@ -158,7 +167,7 @@ export function hitPlan(record: Row, weights: number[], calibrated: boolean, now
     confidence: record.confidence ?? null,
     simulation: { version: mc.version, discount: mc.discount, win: mc.win, top3: mc.top3 },
     picks: stake <= HIT_BUDGET_YEN ? picks : [],
-    skip_reason: picks.length ? null : aiControlled ? (aiDecision === "skip" ? "AIが展開と根拠から見送りを判断" : "AIの買い目が空または不正のため見送り。数値モデルで補填しない") : "出走3頭未満などで組合せを作れない",
+    skip_reason: picks.length ? null : aiControlled ? (aiDecision === "skip" ? "AIが展開と根拠から見送りを判断" : "AIの買い目が空または不正のため見送り。数値モデルで補填しない") : "出走2頭未満などで買い目を作れない",
     probability_note: calibrated ? "学習済み重みの確率" : "未校正の確率（順位の目安）",
   };
 }
@@ -172,9 +181,40 @@ export function evCandidates(record: Row, weights: number[]): Row[] {
 
 const minComboProbability = (type: string) => (type === "trifecta" ? 0.004 : 0.02);
 
-/** Stage 4: EV = probability x time-stamped odds; the best EVs within 400 yen. */
+function minEvProbability(type: string): number | null {
+  if (type === "win") return 0.12;
+  if (type === "wide" || type === "quinella") return 0.08;
+  if (type === "exacta") return 0.06;
+  if (type === "trio") return 0.05;
+  return null; // exclude trifecta from EV lane to avoid longshot overestimation
+}
+
+/** Conservative geometric-mean anchor with market implied win probabilities when full win odds exist. */
+function anchoredProbabilities(
+  modelP: Map<number, number>,
+  odds: Row,
+): { p: Map<number, number>; mc: OrderProbabilities; marketAnchored: boolean } {
+  const quotes = new Map<number, number>();
+  for (const quote of rows(odds.win_odds ?? [])) {
+    const n = Number(quote.horse_number), price = Number(quote.odds);
+    if (Number.isInteger(n) && price >= 1) quotes.set(n, price);
+  }
+  const numbers = [...modelP.keys()];
+  if (numbers.length >= 2 && numbers.every((n) => (quotes.get(n) ?? 0) >= 1)) {
+    const inv = numbers.map((n) => 1 / quotes.get(n)!);
+    const overround = inv.reduce((a, b) => a + b, 0);
+    const raw = numbers.map((n, i) => Math.sqrt(Math.max(modelP.get(n)!, 1e-9) * (inv[i] / overround)));
+    const total = raw.reduce((a, b) => a + b, 0);
+    const p = new Map(numbers.map((n, i) => [n, raw[i] / total]));
+    return { p, mc: orderProbabilities(p), marketAnchored: true };
+  }
+  return { p: modelP, mc: orderProbabilities(modelP), marketAnchored: false };
+}
+
+/** Stage 4: EV = conservative probability x time-stamped odds; bounded odds within 400 yen. */
 export function evPlan(record: Row, odds: Row, weights: number[], calibrated: boolean, now: string): Row {
-  const { p, mc } = model(record, weights);
+  const { p: modelP } = model(record, weights);
+  const { p, mc, marketAnchored } = anchoredProbabilities(modelP, odds);
   const lines: Row[] = [];
   for (const quote of rows(odds.win_odds ?? [])) {
     const n = Number(quote.horse_number), price = Number(quote.odds);
@@ -192,21 +232,27 @@ export function evPlan(record: Row, odds: Row, weights: number[], calibrated: bo
     lines.push({ ticket_type: type, selections_json: ordered, probability, odds: price, ev: round(probability * price) });
   }
   const picks = lines
-    .filter((l) => l.ticket_type !== "win" && Number(l.ev) >= EV_MIN &&
-      Number(l.probability) >= minComboProbability(String(l.ticket_type)))
+    .filter((l) => {
+      const minP = minEvProbability(String(l.ticket_type));
+      return minP != null &&
+        Number(l.ev) >= EV_MIN &&
+        Number(l.odds) <= EV_MAX_ODDS &&
+        Number(l.probability) >= minP;
+    })
     .sort((a, b) => Number(b.ev) - Number(a.ev))
     .slice(0, EV_BUDGET_YEN / UNIT)
     .map((l) => ({ ticket_type: l.ticket_type!, selections_json: l.selections_json!, amount_yen: UNIT,
       odds: l.odds!, odds_checked_at: odds.checked_at ?? null, probability: l.probability!, ev: l.ev! }));
   return {
-    schema_version: "1", plan_version: "ev-plan-v3", plan_lane: "ev",
+    schema_version: "1", plan_version: "ev-plan-v4", plan_lane: "ev",
     lane: "lab", adopted: false, real_money: false,
     race_id: record.race_id!, fixed_at: now,
     odds_checked_at: odds.checked_at ?? null, record_saved_at: record.saved_at ?? null,
-    budget_yen: EV_BUDGET_YEN, calibrated, confidence: record.confidence ?? null,
+    budget_yen: EV_BUDGET_YEN, max_odds: EV_MAX_ODDS, market_anchored: marketAnchored,
+    calibrated, confidence: record.confidence ?? null,
     simulation: { version: mc.version, discount: mc.discount },
     lines, picks,
-    skip_reason: picks.length ? null : `EV${EV_MIN}以上の買い目なし。見送りも記録する`,
+    skip_reason: picks.length ? null : `EV${EV_MIN}以上・オッズ${EV_MAX_ODDS}倍以下の買い目なし。見送りも記録する`,
   };
 }
 
@@ -346,7 +392,7 @@ export function selectivePlan(
 
   const base = {
     schema_version: "1",
-    plan_version: "selective-plan-v1",
+    plan_version: "selective-plan-v2",
     plan_lane: "selective",
     lane: "lab",
     adopted: false,
@@ -400,7 +446,8 @@ export function selectivePlan(
 
   // Calibrated branch: only when walk-forward calibration is established.
   if (calibrated) {
-    const { p, mc } = model(record, weights);
+    const { p: modelP } = model(record, weights);
+    const { p, mc } = anchoredProbabilities(modelP, odds);
     const lines: Row[] = [];
     for (const [n, price] of winOdds) {
       if (!p.has(n)) continue;
@@ -433,9 +480,11 @@ export function selectivePlan(
     }
     const eligible = lines
       .filter((l) => {
-        const type = String(l.ticket_type);
-        const minP = type === "win" ? 0.08 : minComboProbability(type);
-        return Number(l.ev) >= EV_MIN && Number(l.probability) >= minP;
+        const minP = minEvProbability(String(l.ticket_type));
+        return minP != null &&
+          Number(l.ev) >= EV_MIN &&
+          Number(l.odds) <= EV_MAX_ODDS &&
+          Number(l.probability) >= minP;
       })
       .sort((a, b) => Number(b.ev) - Number(a.ev))
       .slice(0, SELECTIVE_MAX_PICKS);
@@ -458,7 +507,7 @@ export function selectivePlan(
       ...base,
       lines,
       picks,
-      skip_reason: picks.length ? null : `校正済み期待値${EV_MIN}以上の買い目がなく見送り`,
+      skip_reason: picks.length ? null : `校正済み期待値${EV_MIN}以上・オッズ${EV_MAX_ODDS}倍以下の買い目がなく見送り`,
     };
   }
 
@@ -487,28 +536,26 @@ export function selectivePlan(
   const o2 = winOdds.get(h2.number) ?? null;
   const q12 = findComboOdds(odds, "quinella", [h1.number, h2.number]);
   const w12 = findComboOdds(odds, "wide", [h1.number, h2.number]);
-  const e12 = findComboOdds(odds, "exacta", [h1.number, h2.number]);
-  const t123 = h3 ? findComboOdds(odds, "trio", [h1.number, h2.number, h3.number]) : null;
 
   const strongTop1 = gap12 >= 3.5 || ((confidence ?? 0) >= 0.78 && gap13 >= 4.0);
   const strongTop2 = gap24 >= 4.0 || (gap13 >= 4.0 && gap12 < 3.5);
 
-  // 1. Win ticket on clear top1 when odds avoid low-payout trap (>= 2.0)
-  if (o1 != null && o1 >= 2.0 && (strongTop1 || (confidence ?? 0) >= 0.7)) {
+  // 1. Win ticket on clear top1 within bounded odds (1.5..15.0)
+  if (o1 != null && o1 >= 1.5 && o1 <= EV_MAX_ODDS && (strongTop1 || (confidence ?? 0) >= 0.7)) {
     candidates.push({
       ticket_type: "win",
       selections_json: [h1.number],
       odds: o1,
-      amount_yen: strongTop1 && o1 >= 2.5 && raceCap >= 200 ? 200 : 100,
+      amount_yen: strongTop1 && o1 >= 2.0 && raceCap >= 200 ? 200 : 100,
       probability: null,
       ev: null,
       rationale: "予想1位の優位性と単勝オッズ妙味",
     });
   }
 
-  // 2. Two-horse core: prefer quinella/exacta over low-paying wide to avoid torigami
+  // 2. Two-horse core: quinella (>=3.0) or wide (>=2.0) within bounded odds to avoid torigami
   if (strongTop1 || strongTop2) {
-    if (q12 != null && q12 >= 2.5) {
+    if (q12 != null && q12 >= 3.0 && q12 <= EV_MAX_ODDS) {
       candidates.push({
         ticket_type: "quinella",
         selections_json: canonicalSelection("quinella", [h1.number, h2.number]),
@@ -518,17 +565,7 @@ export function selectivePlan(
         ev: null,
         rationale: "予想上位1-2位の馬連（トリガミ回避）",
       });
-    } else if (e12 != null && e12 >= 3.5 && strongTop1) {
-      candidates.push({
-        ticket_type: "exacta",
-        selections_json: [h1.number, h2.number],
-        odds: e12,
-        amount_yen: 100,
-        probability: null,
-        ev: null,
-        rationale: "予想1位1着想定の馬単",
-      });
-    } else if (w12 != null && w12 >= 2.2) {
+    } else if (w12 != null && w12 >= 2.0 && w12 <= EV_MAX_ODDS) {
       candidates.push({
         ticket_type: "wide",
         selections_json: canonicalSelection("wide", [h1.number, h2.number]),
@@ -536,24 +573,14 @@ export function selectivePlan(
         amount_yen: 100,
         probability: null,
         ev: null,
-        rationale: "予想上位1-2位のワイド（2.2倍以上）",
+        rationale: "予想上位1-2位のワイド（2.0倍以上）",
       });
     }
   }
 
-  // 3. Optional 3rd point: trio on top3 if odds >= 4.5, or top2 win if value >= 3.5 and gap12 is tight
+  // 3. Optional 3rd point: top2 win only when 1-2 gap is tight and odds are in mid-range (3.0..12.0)
   if (candidates.length < SELECTIVE_MAX_PICKS) {
-    if (t123 != null && t123 >= 4.5 && gap13 <= 12) {
-      candidates.push({
-        ticket_type: "trio",
-        selections_json: canonicalSelection("trio", [h1.number, h2.number, h3!.number]),
-        odds: t123,
-        amount_yen: 100,
-        probability: null,
-        ev: null,
-        rationale: "予想上位3頭の3連複（4.5倍以上）",
-      });
-    } else if (gap12 < 2.5 && o2 != null && o2 >= 3.5 && candidates.length > 0) {
+    if (gap12 < 2.5 && o2 != null && o2 >= 3.0 && o2 <= 12.0 && candidates.length > 0) {
       candidates.push({
         ticket_type: "win",
         selections_json: [h2.number],
