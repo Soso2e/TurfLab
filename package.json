@@ -23,6 +23,8 @@
     "boatrace:research": "node scripts/run-tool.mjs tsx scripts/boatrace-research-cli.ts",
     "c2:status": "node scripts/run-tool.mjs tsx scripts/c2-status.ts",
     "predictions:local": "node scripts/run-tool.mjs tsx scripts/local-predictions.ts",
+    "predictions:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Disable-LocalPredictions.ps1",
+    "predictions:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Enable-LocalPredictions.ps1 -Start",
     "odds:import": "node scripts/run-tool.mjs tsx scripts/nar-odds-cli.ts import",
     "odds:report": "node scripts/run-tool.mjs tsx scripts/nar-odds-cli.ts report",
     "stats:digest": "node scripts/run-tool.mjs tsx scripts/stats-digest.ts",

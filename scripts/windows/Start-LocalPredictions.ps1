@@ -2,6 +2,10 @@ param([string]$DataHome, [string]$Model = 'gpt-6.2-sol', [string]$ReasoningEffor
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $runtimeHome = Get-TurfHome $DataHome
 $workerHome = Join-Path $runtimeHome 'local-predictions'
+if (Test-Path -LiteralPath (Join-Path $workerHome 'disabled')) {
+    Write-Output '[TurfLab] Local predictions are disabled (local-predictions/disabled exists). Run Enable-LocalPredictions.ps1 to re-enable.'
+    return
+}
 $manifestHome = Join-Path $workerHome 'process'
 $runningWorker = Get-TurfProcess $manifestHome
 if ($runningWorker) { Write-Output 'Local prediction worker is running.'; Test-TurfCheckout $runningWorker 'Prediction worker'; return }
