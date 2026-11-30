@@ -342,6 +342,162 @@ function NarCsvUploadPanel({
   );
 }
 
+function BackupPanel({
+  api,
+  busy,
+  action,
+  setNotice,
+  output,
+  setOutput,
+  onRestored,
+}: {
+  api: (path: string, body?: unknown) => Promise<Row>;
+  busy: boolean;
+  action: (fn: () => Promise<void>) => Promise<void>;
+  setNotice: (msg: string) => void;
+  output: Row | undefined;
+  setOutput: (row: Row | undefined) => void;
+  onRestored: () => Promise<void>;
+}) {
+  const [restoreFile, setRestoreFile] = useState<
+    { name: string; backup: Row; total: number; hash: string } | undefined
+  >();
+  const [understood, setUnderstood] = useState(false);
+
+  const downloadBackup = () =>
+    void action(async () => {
+      const b = await api("/backup");
+      const blob = new Blob([JSON.stringify(b, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp =
+        `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+        `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      a.href = url;
+      a.download = `turflab-${stamp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice("バックアップを作成しました");
+    });
+
+  const selectRestoreFile = (file: File | undefined) => {
+    setRestoreFile(undefined);
+    setUnderstood(false);
+    if (!file) return;
+    void action(async () => {
+      const parsed = JSON.parse(await file.text()) as Row;
+      if (!parsed.tables || typeof parsed.hash !== "string")
+        throw new Error(
+          "バックアップJSONの形式ではありません（tables / hash がありません）",
+        );
+      const counts: Row =
+        parsed.counts &&
+        typeof parsed.counts === "object" &&
+        !Array.isArray(parsed.counts)
+          ? (parsed.counts as Row)
+          : {};
+      const total = Object.values(counts).reduce(
+        (sum: number, v) => sum + (typeof v === "number" ? v : 0),
+        0,
+      );
+      setRestoreFile({ name: file.name, backup: parsed, total, hash: parsed.hash });
+    });
+  };
+
+  const runRestore = () => {
+    if (!restoreFile) return;
+    void action(async () => {
+      await api("/restore", restoreFile.backup);
+      const after = await api("/backup");
+      const verified = String(after.hash) === restoreFile.hash;
+      setOutput({
+        status: "restored",
+        hash_verified: verified,
+        hash: restoreFile.hash,
+        counts: after.counts ?? {},
+      });
+      setNotice(
+        verified
+          ? "復元が完了し、ハッシュが一致しました"
+          : "復元は完了しましたが、ハッシュが一致しません",
+      );
+      setRestoreFile(undefined);
+      setUnderstood(false);
+      await onRestored();
+    });
+  };
+
+  return (
+    <section className="panel">
+      <h2>バックアップと整合性</h2>
+      <div className="toolbar">
+        <button disabled={busy} onClick={downloadBackup}>
+          バックアップをダウンロード
+        </button>
+        <button
+          disabled={busy}
+          onClick={() =>
+            void action(async () => setOutput(await api("/integrity")))
+          }
+        >
+          整合性を確認
+        </button>
+      </div>
+      <p className="muted">
+        バックアップはサーバー移行にも使えます。ファイル名には作成日時が入ります（turflab-YYYYMMDD-HHmmss.json）。
+      </p>
+      <h3>バックアップから復元（移行時の取り込み）</h3>
+      <p className="muted">
+        復元は空の保存先に対して実行します。ID・参照・件数・ハッシュを照合し、保存先にデータがある場合はAPIが拒否します。復元後はバックアップを取り直し、ハッシュが一致するか自動で確認します。
+      </p>
+      <div className="toolbar">
+        <label
+          className="button"
+          style={{ cursor: busy ? "not-allowed" : "pointer" }}
+        >
+          バックアップJSONを選択
+          <input
+            type="file"
+            accept=".json,application/json"
+            disabled={busy}
+            style={{ display: "none" }}
+            onChange={(e) => {
+              selectRestoreFile(e.target.files?.[0]);
+              e.currentTarget.value = "";
+            }}
+          />
+        </label>
+      </div>
+      {restoreFile && (
+        <>
+          <p>
+            {restoreFile.name}：全{restoreFile.total}件 · ハッシュ{" "}
+            {restoreFile.hash.slice(0, 12)}…
+          </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={understood}
+              onChange={(e) => setUnderstood(e.target.checked)}
+            />
+            空の保存先への復元であり、既存データがある環境では実行できないことを理解しました
+          </label>
+          <div className="toolbar">
+            <button disabled={busy || !understood} onClick={runRestore}>
+              このバックアップで復元する
+            </button>
+          </div>
+        </>
+      )}
+      {output && <JsonView value={output} />}
+    </section>
+  );
+}
+
 const fundedAutoBetLanes = new Set<Json | undefined>(["hit", "ev", "selective", "ai"]);
 
 /** obj() throws on absent values; the odds fields are optional. */
@@ -3193,45 +3349,15 @@ function App() {
                     ログアウト
                   </button>
                 </section>
-                <section className="panel">
-                  <h2>バックアップと整合性</h2>
-                  <div className="toolbar">
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void action(async () => {
-                          const b = await api("/backup");
-                          const blob = new Blob([JSON.stringify(b, null, 2)], {
-                            type: "application/json",
-                          });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement("a");
-                          a.href = url;
-                          a.download = `turflab-backup-${today()}.json`;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                          setNotice("バックアップを作成しました");
-                        })
-                      }
-                    >
-                      バックアップをダウンロード
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void action(async () =>
-                          setOutput(await api("/integrity")),
-                        )
-                      }
-                    >
-                      整合性を確認
-                    </button>
-                  </div>
-                  <p className="muted">
-                    復元は空の保存先に対して実行します。ID・参照・件数・ハッシュを照合します。
-                  </p>
-                  {output && <JsonView value={output} />}
-                </section>
+                <BackupPanel
+                  api={api}
+                  busy={busy}
+                  action={action}
+                  setNotice={setNotice}
+                  output={output}
+                  setOutput={setOutput}
+                  onRestored={reload}
+                />
                 {storage === "local" && (
                   <>
                     <NarCsvUploadPanel api={api} busy={busy} action={action} setNotice={setNotice} />
