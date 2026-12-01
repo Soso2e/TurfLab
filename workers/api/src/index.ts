@@ -1,3 +1,10 @@
+import {
+  abortStagedRestore,
+  beginStagedRestore,
+  commitStagedRestore,
+  putStagedChunk,
+  stagedRestoreStatus,
+} from "./restore-staging";
 import { entityMemory, saveEntityMemory } from "./entity-memory";
 import { backfillRunRecords, horseRunView, raceRunView, saveCsvRuns, saveJockeyStats, statRuns } from "./run-records";
 import { raceTrends } from "./race-trends";
@@ -131,7 +138,7 @@ export async function readBody(request: Request): Promise<Row> {
   // Catalog receipts include complete source documents; even one normal
   // production backup exceeds the ordinary mutation limit.
   const pathname = new URL(request.url).pathname;
-  const largeBody = ["/api/restore", "/api/local-predictions/nar-csv/upload", "/api/local-predictions/stats-digest"].includes(pathname);
+  const largeBody = pathname === "/api/restore" || pathname.startsWith("/api/restore/") || ["/api/local-predictions/nar-csv/upload", "/api/local-predictions/stats-digest"].includes(pathname);
   // The worker publishes two days of race plans, evidence and reviews together.
   const limitKiB = largeBody ? 16 * 1024 : pathname === "/api/local-predictions/status" ? 1024 : 256;
   const reader = request.body?.getReader();
@@ -675,6 +682,36 @@ export class TurfCoordinator {
           if (stale.length) await this.state.storage.delete(stale);
           await this.state.storage.put("stats-digest-meta", { built_at: digest.built_at, chunks: chunks.length });
           return response({ status: "saved", chunks: chunks.length, summary: digestSummary(digest) });
+        }
+        if (bridgePath.startsWith("/api/restore/staged")) {
+          requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
+          if (bridgePath === "/api/restore/staged" && request.method === "GET")
+            return response({ session: await stagedRestoreStatus(this.state.storage) });
+          requireCondition(request.method === "POST", "POSTが必要です", 405);
+          const input = await readBody(request);
+          if (bridgePath === "/api/restore/staged/begin")
+            return response(await beginStagedRestore(this.state.storage, input, new Date().toISOString()));
+          if (bridgePath === "/api/restore/staged/chunk")
+            return response(await putStagedChunk(this.state.storage, input));
+          if (bridgePath === "/api/restore/staged/commit") {
+            // SQLite-backed DO transaction() includes direct storage operations.
+            // The coordinator queue also serializes other requests and alarms.
+            return response(await commitStagedRestore(
+              this.state.storage,
+              this.underlying(),
+              (run) => this.state.storage.transaction(async () => {
+                requireCondition(
+                  !(await this.state.storage.get("pending-journal")),
+                  "未完了の保存ジャーナルがあります。通常APIで復旧してから再試行してください",
+                  409,
+                );
+                return run();
+              }),
+            ));
+          }
+          if (bridgePath === "/api/restore/staged/abort")
+            return response(await abortStagedRestore(this.state.storage));
+          return response({ error: "見つかりません" }, 404);
         }
         if (bridgePath === "/api/local-predictions/ledger") {
           requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");

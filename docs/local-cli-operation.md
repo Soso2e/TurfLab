@@ -104,3 +104,17 @@ npm run nar:check -- --track 佐賀 --date 2026-11-09 --surface ダ --distance 1
 - 認証は従来どおり、DataHomeの `.dev.vars` の `API_TOKEN` を全リクエストにBearerで送る。トークンの形式・保存場所はローカル運用と同一。
 - 有効化しない限り接続先の検証は従来と完全に同一で、httpsオリジンは `LOOPBACK_REQUIRED` で拒否される。
 - リモート先のCoreも `storage_mode=local` が必要（予想Workerの `LOCAL_CORE_REQUIRED` 検証はリモートでも同じ）。
+
+## 分割復元（16MiBを超えるバックアップ）
+
+通常の復元（POST /api/restore）は入力上限が16MiBのため、それを超えるバックアップは分割復元を使う。クライアント `scripts/restore-chunked.ts` がバックアップJSONを512k文字ずつCoreのステージング領域（リポジトリのテーブル外）へ送り、最後にコミットする。コミット時は通常復元と同一の検証（ハッシュ・件数・参照整合・復元先が空・復元後ハッシュ）がすべて走り、検証を通るまで本データには一切反映されない。
+
+```powershell
+npx tsx scripts/restore-chunked.ts --file turflab-YYYYMMDD-HHmmss.json --data-home <DataHome> [--origin https://...] [--remote-core]
+```
+
+- セッションは同時に1つだけ。途中で中断したら `--abort` でステージングを破棄してからやり直す。
+- 進捗は GET /api/restore/staged で確認できる（受信済み分割数とハッシュ）。
+- コミット時の全書き込み・復元後ハッシュ検証・ステージング削除をSQLite-backed Durable Objectの単一トランザクションに含める。失敗時は書き込みをロールバックし、受信済みの分割を保持するため、commitの再試行が可能。
+- 現時点の合計上限はUTF-8で24MiB。全JSONの結合・検証が必要なための暫定上限であり、実行環境のメモリやCPU余裕を保証しない。実バックアップの容量を事前確認し、超える場合は別のストリーミング方式を用意する。
+- 旧環境の書き込みと新環境のWorker・競艇Alarmは復元前に停止し、復元後のハッシュ照合まで再開しない。
