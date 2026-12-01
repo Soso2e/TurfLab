@@ -93,3 +93,14 @@ npm run nar:check -- --track 佐賀 --date 2026-11-09 --surface ダ --distance 1
 - Webの「ローカル自動予想」に状態と保留件数を表示。Tailscaleの8443番から同じ本人認証付きWebを閲覧できる。
 
 ホームで発走前・結果待ち・確定と本人仮想購入の有無を表示する。詳細で固定した出馬表の出典、近走、位置取りを確認できる。自動処理には現在の段階と保留理由を表示する。精度向上は、実際に確定した事前予想と公式結果を複数日集めて評価する。公式本文の独立取得照合と結果訂正の自動追跡は追加受入が必要。
+
+## リモートCore接続モード
+
+予想Worker・GitHub同期Workerは既定ではloopbackのCore（`http://127.0.0.1:<port>`）にだけ接続する。CoreをCloudflare Workers等へ移した場合は、明示的に有効化したときだけリモートCoreへ接続できる。
+
+- 予想Worker: `--remote-core` フラグ、または環境変数 `TURFLAB_REMOTE_CORE=1` を付け、`--origin https://<core-host>` を指定する。
+- GitHub同期Worker: 環境変数 `TURFLAB_REMOTE_CORE=1` を付け、`TURFLAB_BRIDGE_API_ORIGIN=https://<core-host>` を指定する。
+- リモートモードで受け付けるのは、資格情報・パス・クエリを含まないhttpsオリジンだけ。http（loopback以外）は有効化しても拒否する。
+- 認証は従来どおり、DataHomeの `.dev.vars` の `API_TOKEN` を全リクエストにBearerで送る。トークンの形式・保存場所はローカル運用と同一。
+- 有効化しない限り接続先の検証は従来と完全に同一で、httpsオリジンは `LOOPBACK_REQUIRED` で拒否される。
+- リモート先のCoreも `storage_mode=local` が必要（予想Workerの `LOCAL_CORE_REQUIRED` 検証はリモートでも同じ）。

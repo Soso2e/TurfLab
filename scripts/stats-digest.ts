@@ -208,6 +208,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       method: body ? "POST" : "GET",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
     });
     const json = (await res.json()) as Row;
     if (!res.ok) throw new Error(String(json.error ?? res.status));

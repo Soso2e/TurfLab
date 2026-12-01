@@ -11,6 +11,7 @@ import { obj, rows, str, type Row } from "../packages/shared/src/domain";
 import { exportBoatArchives } from "./boatrace-github-export";
 import { syncBoatProspectiveEvaluation } from "./boatrace-prospective-sync";
 import { checkpointCore, writeWorkerHealth } from "./worker-health";
+import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
 
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1];
 if (!process.argv.includes("--data-home"))
@@ -32,9 +33,20 @@ const token = vars.match(
   /^API_TOKEN="([0-9]{8}|[A-Za-z0-9_-]{24,})"\r?$/m,
 )?.[1];
 if (!token) throw new Error("DataHomeのAPI認証設定を確認してください");
-const origin = process.env.TURFLAB_BRIDGE_API_ORIGIN ?? "http://127.0.0.1:8787";
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
-  throw new Error("APIはloopback専用です");
+const remoteCore = remoteCoreEnabled(false);
+let origin: string;
+try {
+  origin = assertCoreOrigin(
+    process.env.TURFLAB_BRIDGE_API_ORIGIN ?? "http://127.0.0.1:8787",
+    remoteCore,
+  );
+} catch {
+  throw new Error(
+    remoteCore
+      ? "リモートCoreの接続先は資格情報を含まないhttpsオリジンで指定してください"
+      : "APIはloopback専用です",
+  );
+}
 async function api(route: string, body?: unknown): Promise<Row> {
   try {
     const r = await fetch(origin + "/api" + route, {
@@ -44,6 +56,8 @@ async function api(route: string, body?: unknown): Promise<Row> {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      // Never follow redirects with the credential attached.
+      redirect: "error",
       signal: AbortSignal.timeout(30000),
     });
     const result = obj(await r.json());
