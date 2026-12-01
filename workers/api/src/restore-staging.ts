@@ -36,6 +36,12 @@ const chunkKey = (index: number) => `restore-staging-chunk:${index}`;
 /** Server-side guard per fragment; the client uses 512k characters. */
 export const MAX_CHUNK_CHARS = 600_000;
 export const MAX_CHUNKS = 1024;
+// The commit still parses and verifies a complete JSON document in memory.
+// This is a conservative operational ceiling, not a guarantee of Worker capacity.
+export const MAX_RESTORE_BYTES = 24 * 1024 * 1024;
+const byteLength = (value: string) => new TextEncoder().encode(value).byteLength;
+
+type AtomicRestore = <T>(run: () => Promise<T>) => Promise<T>;
 
 interface StagingMeta {
   version: string;
@@ -43,6 +49,7 @@ interface StagingMeta {
   hash: string;
   chunks: number;
   received: number[];
+  bytes: number;
   started_at: string;
 }
 
@@ -57,12 +64,14 @@ async function clearStaging(
   storage: StagingStorage,
   meta: StagingMeta | null,
 ): Promise<void> {
-  const keys = [META_KEY];
+  const keys: string[] = [];
   if (meta)
     for (let i = 0; i < meta.chunks; i++) keys.push(chunkKey(i));
   // Durable Object storage deletes accept at most 128 keys per call.
   for (let i = 0; i < keys.length; i += 100)
     await storage.delete(keys.slice(i, i + 100));
+  // Retain metadata until cleanup is complete so abort can be retried.
+  await storage.delete([META_KEY]);
 }
 
 export async function stagedRestoreStatus(storage: StagingStorage) {
@@ -72,6 +81,7 @@ export async function stagedRestoreStatus(storage: StagingStorage) {
     hash: meta.hash,
     chunks: meta.chunks,
     received: meta.received.length,
+    bytes: meta.bytes,
     started_at: meta.started_at,
   };
 }
@@ -111,6 +121,7 @@ export async function beginStagedRestore(
     hash: hashValue,
     chunks,
     received: [],
+    bytes: 0,
     started_at: now,
   };
   await storage.put({ [META_KEY]: meta });
@@ -130,18 +141,37 @@ export async function putStagedChunk(storage: StagingStorage, input: Row) {
     typeof data === "string" && data.length <= MAX_CHUNK_CHARS,
     "分割データが不正です",
   );
-  await storage.put({ [chunkKey(index)]: data });
-  if (!meta!.received.includes(index)) {
-    meta!.received = [...meta!.received, index].sort((a, b) => a - b);
-    await storage.put({ [META_KEY]: meta });
+  const previous = await storage.get<string>(chunkKey(index));
+  // Metadata and fragment are persisted together. Allow retries of the same
+  // index, including a corrected fragment, without double counting bytes.
+  let bytes = meta!.bytes;
+  if (!Number.isInteger(bytes)) {
+    bytes = 0;
+    for (const i of meta!.received) {
+      const part = await storage.get<string>(chunkKey(i));
+      if (typeof part === "string") bytes += byteLength(part);
+    }
   }
+  bytes += byteLength(data as string) - (typeof previous === "string" ? byteLength(previous) : 0);
+  requireCondition(bytes <= MAX_RESTORE_BYTES, "分割復元は合計24MiB以内です", 413);
+  meta!.bytes = bytes;
+  if (!meta!.received.includes(index))
+    meta!.received = [...meta!.received, index].sort((a, b) => a - b);
+  await storage.put({ [chunkKey(index)]: data, [META_KEY]: meta });
   return { status: "staged", index, received: meta!.received.length };
 }
 
 export async function commitStagedRestore(
   storage: StagingStorage,
   repo: Repository,
+  atomic: AtomicRestore,
 ) {
+  // Keep every business write, read-back verification and staging deletion
+  // in the same durable transaction. A thrown error rolls all of them back.
+  return atomic(() => commitWithinTransaction(storage, repo));
+}
+
+async function commitWithinTransaction(storage: StagingStorage, repo: Repository) {
   const meta = await loadMeta(storage);
   requireCondition(meta, "分割復元セッションがありません", 409);
   requireCondition(
@@ -150,9 +180,12 @@ export async function commitStagedRestore(
     409,
   );
   const parts: string[] = [];
+  let totalBytes = 0;
   for (let i = 0; i < meta!.chunks; i++) {
     const part = await storage.get<string>(chunkKey(i));
     requireCondition(typeof part === "string", `分割データ${i}がありません`, 409);
+    totalBytes += byteLength(part as string);
+    requireCondition(totalBytes <= MAX_RESTORE_BYTES, "分割復元は合計24MiB以内です", 413);
     parts.push(part as string);
   }
   let parsed: Backup;
@@ -161,6 +194,7 @@ export async function commitStagedRestore(
   } catch {
     throw new Error("分割データの結合結果がJSONとして不正です");
   }
+  parts.length = 0;
   requireCondition(
     parsed.version === meta!.version &&
       parsed.hash === meta!.hash &&

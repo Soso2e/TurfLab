@@ -693,8 +693,22 @@ export class TurfCoordinator {
             return response(await beginStagedRestore(this.state.storage, input, new Date().toISOString()));
           if (bridgePath === "/api/restore/staged/chunk")
             return response(await putStagedChunk(this.state.storage, input));
-          if (bridgePath === "/api/restore/staged/commit")
-            return response(await commitStagedRestore(this.state.storage, this.underlying()));
+          if (bridgePath === "/api/restore/staged/commit") {
+            // SQLite-backed DO transaction() includes direct storage operations.
+            // The coordinator queue also serializes other requests and alarms.
+            return response(await commitStagedRestore(
+              this.state.storage,
+              this.underlying(),
+              (run) => this.state.storage.transaction(async () => {
+                requireCondition(
+                  !(await this.state.storage.get("pending-journal")),
+                  "未完了の保存ジャーナルがあります。通常APIで復旧してから再試行してください",
+                  409,
+                );
+                return run();
+              }),
+            ));
+          }
           if (bridgePath === "/api/restore/staged/abort")
             return response(await abortStagedRestore(this.state.storage));
           return response({ error: "見つかりません" }, 404);

@@ -43,6 +43,7 @@ function assertRestoreOrigin(origin: string, remoteCore: boolean): string {
 }
 
 const CHUNK_CHARS = 512_000;
+const MAX_RESTORE_BYTES = 24 * 1024 * 1024;
 
 const { values } = parseArgs({
   options: {
@@ -96,6 +97,8 @@ if (values.abort) {
 
 if (!values.file) throw new Error("--file が必要です");
 const text = await readFile(values.file, "utf8");
+if (Buffer.byteLength(text) > MAX_RESTORE_BYTES)
+  throw new Error("分割復元は合計24MiB以内です。より大きいバックアップは別方式が必要です");
 const backup = obj(JSON.parse(text));
 const chunks = Math.max(1, Math.ceil(text.length / CHUNK_CHARS));
 console.log(

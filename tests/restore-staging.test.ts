@@ -11,6 +11,7 @@ import {
   commitStagedRestore,
   putStagedChunk,
   stagedRestoreStatus,
+  MAX_RESTORE_BYTES,
   type StagingStorage,
 } from "../workers/api/src/restore-staging";
 
@@ -19,6 +20,17 @@ const NOW = "2026-12-01T00:00:00.000Z";
 /** In-memory stand-in for Durable Object storage (only the used surface). */
 class FakeStorage implements StagingStorage {
   private map = new Map<string, unknown>();
+  async transaction<T>(repo: MemoryRepository, run: () => Promise<T>): Promise<T> {
+    const storageBefore = structuredClone(this.map);
+    const rowsBefore = structuredClone(repo.data);
+    try {
+      return await run();
+    } catch (error) {
+      this.map = storageBefore;
+      repo.data = rowsBefore;
+      throw error;
+    }
+  }
   async get<T = unknown>(key: string): Promise<T | undefined> {
     return this.map.get(key) as T | undefined;
   }
@@ -75,6 +87,10 @@ async function stageAll(storage: FakeStorage, b: Backup, parts = 3) {
   return frags;
 }
 
+function commit(storage: FakeStorage, target: MemoryRepository) {
+  return commitStagedRestore(storage, target, (run) => storage.transaction(target, run));
+}
+
 describe("staged (chunked) restore", () => {
   it("restores a multi-chunk backup through the verified restore path", async () => {
     const b = await sampleBackup();
@@ -86,7 +102,7 @@ describe("staged (chunked) restore", () => {
       received: 3,
     });
     const target = new MemoryRepository();
-    await expect(commitStagedRestore(storage, target)).resolves.toMatchObject({
+    await expect(commit(storage, target)).resolves.toMatchObject({
       status: "restored",
       hash: b.hash,
     });
@@ -106,7 +122,7 @@ describe("staged (chunked) restore", () => {
     );
     await putStagedChunk(storage, { index: 0, data: frags[0] } as unknown as Row);
     const target = new MemoryRepository();
-    await expect(commitStagedRestore(storage, target)).rejects.toThrow("不足");
+    await expect(commit(storage, target)).rejects.toThrow("不足");
     expect(await stagedRestoreStatus(storage)).not.toBeNull();
     expect(await target.list("tracks")).toHaveLength(0);
   });
@@ -143,10 +159,79 @@ describe("staged (chunked) restore", () => {
     await putStagedChunk(storage, { index: 1, data: tampered } as unknown as Row);
     await putStagedChunk(storage, { index: 2, data: frags[2] } as unknown as Row);
     const target = new MemoryRepository();
-    await expect(commitStagedRestore(storage, target)).rejects.toThrow();
+    await expect(commit(storage, target)).rejects.toThrow();
     expect(await target.list("tracks")).toHaveLength(0);
     // The session survives a failed commit so the operator can abort.
     expect(await stagedRestoreStatus(storage)).not.toBeNull();
+  });
+
+  it("rolls back partial writes and preserves all fragments for retry", async () => {
+    const b = await sampleBackup();
+    const storage = new FakeStorage();
+    await stageAll(storage, b);
+    const target = new MemoryRepository();
+    const original = target.put.bind(target);
+    let calls = 0;
+    target.put = async (table, row) => {
+      await original(table, row);
+      if (++calls === 2) throw new Error("simulated interruption");
+    };
+    await expect(commit(storage, target)).rejects.toThrow("simulated interruption");
+    expect(await target.list("tracks")).toHaveLength(0);
+    expect(await target.list("horses")).toHaveLength(0);
+    expect(await stagedRestoreStatus(storage)).toMatchObject({ received: 3 });
+    target.put = original;
+    await expect(commit(storage, target)).resolves.toMatchObject({ status: "restored" });
+    expect((await backup(target)).hash).toBe(b.hash);
+  });
+
+  it("rolls back on post-write hash mismatch", async () => {
+    const b = await sampleBackup();
+    const storage = new FakeStorage();
+    await stageAll(storage, b);
+    const target = new MemoryRepository();
+    const original = target.put.bind(target);
+    target.put = async (table, row) => {
+      await original(table, table === "tracks" ? { ...row, name: "別名" } : row);
+    };
+    await expect(commit(storage, target)).rejects.toThrow("復元後のハッシュ不一致");
+    expect(await target.list("tracks")).toHaveLength(0);
+    expect(await target.list("horses")).toHaveLength(0);
+    expect(await stagedRestoreStatus(storage)).toMatchObject({ received: 3 });
+  });
+
+  it("rolls back business writes and staging cleanup if deletion fails", async () => {
+    const b = await sampleBackup();
+    const storage = new FakeStorage();
+    await stageAll(storage, b);
+    const target = new MemoryRepository();
+    const original = storage.delete.bind(storage);
+    storage.delete = async (keys) => {
+      await original(keys);
+      throw new Error("cleanup interrupted");
+    };
+    await expect(commit(storage, target)).rejects.toThrow("cleanup interrupted");
+    expect(await target.list("tracks")).toHaveLength(0);
+    expect(await stagedRestoreStatus(storage)).toMatchObject({ received: 3 });
+    storage.delete = original;
+    await expect(commit(storage, target)).resolves.toMatchObject({ hash: b.hash });
+  });
+
+  it("bounds aggregate UTF-8 bytes and does not double-count a retried chunk", async () => {
+    const b = await sampleBackup();
+    const storage = new FakeStorage();
+    await beginStagedRestore(storage, {
+      version: b.version, counts: b.counts, hash: b.hash, chunks: 20,
+    } as Row, NOW);
+    const data = "馬".repeat(500_000);
+    const count = Math.floor(MAX_RESTORE_BYTES / 1_500_000);
+    for (let i = 0; i < count; i++)
+      await putStagedChunk(storage, { index: i, data } as Row);
+    await putStagedChunk(storage, { index: 0, data } as Row);
+    await expect(putStagedChunk(storage, { index: count, data } as Row)).rejects.toThrow("24MiB");
+    expect(await stagedRestoreStatus(storage)).toMatchObject({
+      received: count, bytes: count * 1_500_000,
+    });
   });
 
   it("refuses to restore into a non-empty target, like the single-shot path", async () => {
@@ -162,6 +247,6 @@ describe("staged (chunked) restore", () => {
       location: "他県",
       timezone: "Asia/Tokyo",
     } as Row);
-    await expect(commitStagedRestore(storage, target)).rejects.toThrow("空");
+    await expect(commit(storage, target)).rejects.toThrow("空");
   });
 });
