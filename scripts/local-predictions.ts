@@ -51,6 +51,9 @@ const api = async (route: string, body?: unknown) => {
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
+    // Never follow redirects with the credential attached: a redirected Core
+    // request must fail instead of leaking the bearer token to another host.
+    redirect: "error",
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {

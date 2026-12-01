@@ -56,6 +56,8 @@ async function api(route: string, body?: unknown): Promise<Row> {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      // Never follow redirects with the credential attached.
+      redirect: "error",
       signal: AbortSignal.timeout(30000),
     });
     const result = obj(await r.json());
