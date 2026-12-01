@@ -64,6 +64,23 @@ export class BoatOfficialCollection {
     )`);
   }
 
+  /**
+   * Bulk-insert archived observations during a Core migration. Quality is
+   * recomputed exactly as live collection computes it, so an imported row
+   * is indistinguishable from a collected one. Callers guarantee the target
+   * date is empty; a duplicate (id, kind, phase) throws and rolls back.
+   */
+  importArchive(rows: Observation[]): number {
+    let count = 0;
+    for (const raw of rows) {
+      const quality = raw.kind === "racelist" ? entrySize(raw.entries) : exhibitionSize(raw);
+      this.sql.exec("INSERT INTO boat_official_observations VALUES (?, ?, ?, ?, ?)",
+        raw.raceId, raw.kind, raw.phase, quality, JSON.stringify(raw));
+      count++;
+    }
+    return count;
+  }
+
   scheduleChanged(id: string, cutoff: number, now: number) {
     if (cutoff <= now) return;
     this.sql.exec(`UPDATE boat_official_jobs SET

@@ -15,7 +15,7 @@ import {
   BoatOfficialSource, japanDate, officialUrl, parseExhibition, parseExhibitionTimes, parseOdds,
   parseProgram, parseResult, parseVenues,
 } from "./boatrace-official";
-import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH } from "./boatrace-official-collection";
+import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, type Observation } from "./boatrace-official-collection";
 
 const MINUTE = 60_000;
 const CYCLE = 30 * MINUTE;
@@ -506,6 +506,106 @@ export class BoatCollector {
     await this.state.storage.setAlarm(Math.max(Date.now() + 2000, Math.min(nextWake, sync.next, midnight)));
   }
 
+  /**
+   * Import one day's boatrace-archive-v1 document (the exact shape the
+   * archive endpoint exports and the GitHub sync worker stores in
+   * TurfLab-data) into an empty date of this collector. This is the
+   * migration path for moving the collector to a new Core: archives are
+   * the durable record, and imported rows are written with their live
+   * scheduling fields neutralised (capture_next / result_next = 0), so a
+   * restored day is never re-collected or re-settled. The whole import is
+   * one storage transaction; any invalid row rolls everything back.
+   *
+   * Guards: collection must be disabled, the date must be in the past,
+   * and the date must still be empty in this collector.
+   */
+  async importArchive(input: unknown): Promise<{ status: number; body: unknown }> {
+    const fail = (status: number, error: string) => ({ status, body: { error } });
+    const archive = input as {
+      version?: unknown; date?: unknown; records?: unknown; autoBets?: unknown;
+      research?: unknown; shadowPredictions?: unknown; officialObservations?: unknown;
+      revisions?: unknown;
+    };
+    if (!archive || typeof archive !== "object" || archive.version !== "boatrace-archive-v1")
+      return fail(400, "boatrace-archive-v1 の文書が必要です");
+    const date = archive.date;
+    if (typeof date !== "string" || !DATE_PATTERN.test(date) || !Number.isFinite(Date.parse(date)))
+      return fail(400, "開催日が不正です");
+    if (date >= japanDate()) return fail(400, "過去の開催日だけ取り込めます");
+    if ((await this.status()).enabled)
+      return fail(409, "収集を停止してから取り込んでください");
+    const records = archive.records as BoatRecord[] | undefined;
+    if (!Array.isArray(records) || !records.length)
+      return fail(400, "アーカイブにレースがありません");
+    const ids = new Set<string>();
+    for (const record of records) {
+      if (!record || typeof record.id !== "string" || !ID_PATTERN.test(record.id) ||
+          record.date !== date || ids.has(record.id))
+        return fail(400, "レースIDまたは日付が不正です");
+      ids.add(record.id);
+    }
+    const existing = this.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM boat_races WHERE date = ?", date).one();
+    if (existing.n > 0) return fail(409, "その日付には既にデータがあります");
+    const bets = (archive.autoBets ?? []) as {
+      race_id: string; hour: number; stake: number; payout: number | null; refund: number | null;
+    }[];
+    if (!Array.isArray(bets) || bets.some((b) => !ids.has(b?.race_id) ||
+        !Number.isInteger(b?.hour) || !Number.isInteger(b?.stake) ||
+        !(b?.payout == null || Number.isInteger(b.payout)) ||
+        !(b?.refund == null || Number.isInteger(b.refund))))
+      return fail(400, "自動購入の形式が不正です");
+    const research = (archive.research ?? []) as B11ResearchRecord[];
+    if (!Array.isArray(research) || research.some((r) => !ids.has(r?.raceId) ||
+        r?.date !== date || typeof r?.frozenAt !== "string" || !r.frozenAt))
+      return fail(400, "研究データの形式が不正です");
+    const shadow = (archive.shadowPredictions ?? []) as ShadowPredictionRecord[];
+    if (!Array.isArray(shadow) || shadow.some((r) => !ids.has(r?.raceId) ||
+        r?.date !== date || typeof r?.frozenAt !== "string" || !r.frozenAt))
+      return fail(400, "シャドウ予想の形式が不正です");
+    const revisions = (archive.revisions ?? []) as {
+      raceId: string; result: NonNullable<BoatRecord["result"]>;
+    }[];
+    if (!Array.isArray(revisions) || revisions.some((r) => !ids.has(r?.raceId) ||
+        typeof r?.result?.evidence?.fetchedAt !== "string" || !r.result.evidence.fetchedAt))
+      return fail(400, "結果改訂の形式が不正です");
+    const observations = (archive.officialObservations ?? []) as Observation[];
+    if (!Array.isArray(observations) || observations.some((o) => !ids.has(o?.raceId) ||
+        !["racelist", "beforeinfo"].includes(o?.kind) ||
+        !["pre-cutoff", "post-cutoff"].includes(o?.phase) || !Array.isArray(o?.entries)))
+      return fail(400, "公式観測の形式が不正です");
+    let observationCount = 0;
+    this.state.storage.transactionSync(() => {
+      for (const record of records) {
+        const cutoff = Date.parse(record.freeze?.cutoff ?? record.cutoff ?? "") || 0;
+        this.sql.exec(
+          "INSERT INTO boat_races (id, date, body, cutoff, capture_next, result_next) VALUES (?, ?, ?, ?, 0, 0)",
+          record.id, date, JSON.stringify(record), cutoff);
+      }
+      for (const revision of revisions)
+        this.sql.exec("INSERT OR IGNORE INTO boat_result_revisions VALUES (?, ?, ?)",
+          revision.raceId, revision.result.evidence.fetchedAt, JSON.stringify(revision.result));
+      for (const bet of bets)
+        this.sql.exec("INSERT INTO boat_auto_bets VALUES (?, ?, ?, ?, ?)",
+          bet.race_id, bet.hour, bet.stake, bet.payout ?? null, bet.refund ?? null);
+      for (const record of research)
+        this.sql.exec("INSERT INTO boat_research (race_id, date, frozen_at, body) VALUES (?, ?, ?, ?)",
+          record.raceId, date, record.frozenAt, JSON.stringify(record));
+      for (const record of shadow)
+        this.sql.exec("INSERT INTO boat_shadow_predictions (race_id, date, frozen_at, body) VALUES (?, ?, ?, ?)",
+          record.raceId, date, record.frozenAt, JSON.stringify(record));
+      observationCount = this.collection.importArchive(observations);
+    });
+    return {
+      status: 200,
+      body: {
+        status: "imported", date, races: records.length, revisions: revisions.length,
+        autoBets: bets.length, research: research.length,
+        shadowPredictions: shadow.length, officialObservations: observationCount,
+      },
+    };
+  }
+
   async route(request: Request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\/boatrace\/?/, "");
@@ -531,6 +631,19 @@ export class BoatCollector {
       if (!races) return json({ error: "No program rows for that date" }, 404);
       await this.state.storage.setAlarm(now + 1000);
       return json({ date, races });
+    }
+    if (path === "archive/import" && request.method === "POST") {
+      const text = await request.text();
+      if (new TextEncoder().encode(text).byteLength > 16 * 1024 * 1024)
+        return json({ error: "アーカイブは16MiB以内です" }, 413);
+      let archive: unknown;
+      try {
+        archive = JSON.parse(text);
+      } catch {
+        return json({ error: "アーカイブJSONが不正です" }, 400);
+      }
+      const result = await this.importArchive(archive);
+      return json(result.body, result.status);
     }
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
     if (path === "status") return json({ ...await this.status(), shadowExhibition: true, bankroll: this.bankroll() });

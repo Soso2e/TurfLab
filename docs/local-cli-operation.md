@@ -118,3 +118,15 @@ npx tsx scripts/restore-chunked.ts --file turflab-YYYYMMDD-HHmmss.json --data-ho
 - コミット時の全書き込み・復元後ハッシュ検証・ステージング削除をSQLite-backed Durable Objectの単一トランザクションに含める。失敗時は書き込みをロールバックし、受信済みの分割を保持するため、commitの再試行が可能。
 - 現時点の合計上限はUTF-8で24MiB。全JSONの結合・検証が必要なための暫定上限であり、実行環境のメモリやCPU余裕を保証しない。実バックアップの容量を事前確認し、超える場合は別のストリーミング方式を用意する。
 - 旧環境の書き込みと新環境のWorker・競艇Alarmは復元前に停止し、復元後のハッシュ照合まで再開しない。
+
+## 競艇アーカイブの取り込み（Core移行時）
+
+競艇コレクタのテーブルはCoreバックアップに含まれない。移行時は、GitHub同期が TurfLab-data に保存した日次アーカイブ（`boatrace/<date>/archive-<sha256>.json`）を新しいCoreへ取り込む。
+
+```powershell
+npx tsx scripts/boatrace-archive-import.ts --dir <TurfLab-dataのクローン> --data-home <DataHome> [--origin https://...] [--remote-core]
+```
+
+- 取り込み先は POST /api/boatrace/archive/import。収集が無効で、その日付がまだ空のときだけ受け付ける（過去日限定）。全行を単一トランザクションで書き、取り込んだ日は再収集・再精算の対象にならない（capture_next / result_next = 0 で固定）。
+- クライアントはファイル名のハッシュ（canonical JSONのsha256）を検証し、同一日の複数スナップショットからは最も完全なもの（結果確定レース数→改訂数→レース数）を選ぶ。取り込み済みの日はスキップとして報告されるため、全期間の再実行は安全。
+- 学習済みモデル（boat_shadow_models）は取り込まない。取り込んだレースから自動で再適合される。
