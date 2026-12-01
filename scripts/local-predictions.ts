@@ -11,6 +11,7 @@ import {
 } from "./local-prediction-worker";
 import { predictWithCodex } from "./local-codex";
 import { predictWithHelper } from "./local-gemini";
+import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
 
 const { values } = parseArgs({
   options: {
@@ -20,6 +21,7 @@ const { values } = parseArgs({
     "reasoning-effort": { type: "string", default: "medium" },
     "helper-model": { type: "string", default: "gemini-4-hydrogen-medium" },
     origin: { type: "string", default: "http://127.0.0.1:8787" },
+    "remote-core": { type: "boolean" },
     "race-url": { type: "string" },
     "strict-mode": { type: "boolean" },
   },
@@ -34,15 +36,15 @@ const dataHome = path.resolve(
   values["data-home"] ?? path.join(process.env.LOCALAPPDATA ?? ".", "TurfLab"),
 );
 const home = path.join(dataHome, "local-predictions");
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(values.origin!))
-  throw new Error("LOOPBACK_REQUIRED");
+const remoteCore = remoteCoreEnabled(values["remote-core"]);
+const coreOrigin = assertCoreOrigin(values.origin!, remoteCore);
 const vars = await readFile(path.join(dataHome, ".dev.vars"), "utf8");
 const token = vars.match(
   /^API_TOKEN="([0-9]{8}|[A-Za-z0-9_-]{24,})"\r?$/m,
 )?.[1];
 if (!token) throw new Error("API_TOKEN_MISSING");
 const api = async (route: string, body?: unknown) => {
-  const response = await fetch(values.origin + "/api" + route, {
+  const response = await fetch(coreOrigin + "/api" + route, {
     method: body ? "POST" : "GET",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -68,6 +70,7 @@ emitOperationalEvent({
   reasoning_effort: values["reasoning-effort"]!,
   helper_model: values["helper-model"]!,
   once: values.once ?? false,
+  remote_core: remoteCore,
 });
 try {
   let factors = await readFile(
