@@ -1,4 +1,5 @@
 import { spawn, execFile } from "node:child_process";
+import { aiChildEnv } from "./ai-child-env";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { emitOperationalEvent } from "../packages/shared/src/operational-event";
@@ -72,19 +73,7 @@ export async function predictWithClaude(
 ): Promise<Row> {
   await mkdir(directory, { recursive: true });
   const output = path.join(directory, "answer.json");
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of [
-    "PATH",
-    "SystemRoot",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "USERPROFILE",
-    "HOME",
-    "APPDATA",
-    "LOCALAPPDATA",
-  ])
-    if (process.env[key]) env[key] = process.env[key];
+  const env = aiChildEnv();
 
   const claudePrompt =
     prompt +
@@ -186,19 +175,7 @@ async function executeCodex(
       },
     }),
   );
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of [
-    "PATH",
-    "SystemRoot",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "USERPROFILE",
-    "HOME",
-    "APPDATA",
-    "LOCALAPPDATA",
-  ])
-    if (process.env[key]) env[key] = process.env[key];
+  const env = aiChildEnv();
   const startedAt = new Date().toISOString();
   await new Promise<void>((resolve, reject) => {
     const child = spawn(

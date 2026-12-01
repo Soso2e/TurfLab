@@ -12,12 +12,13 @@ import {
 import { predictWithCodex } from "./local-codex";
 import { predictWithHelper } from "./local-gemini";
 import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
+import { configuredCodexModel } from "./ai-child-env";
 
 const { values } = parseArgs({
   options: {
     "data-home": { type: "string" },
     once: { type: "boolean" },
-    model: { type: "string", default: "gpt-6.2-sol" },
+    model: { type: "string", default: configuredCodexModel() },
     "reasoning-effort": { type: "string", default: "medium" },
     "helper-model": { type: "string", default: "gemini-4-hydrogen-medium" },
     origin: { type: "string", default: "http://127.0.0.1:8787" },
