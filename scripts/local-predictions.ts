@@ -87,6 +87,10 @@ try {
   const effort = values["reasoning-effort"] ?? "medium";
   const infer = (dir: string, prompt: string, model: string, webSearch?: boolean) =>
     predictWithCodex(dir, prompt, model, webSearch, effort);
+  const isPaused = async () => {
+    const control = await api("/local-predictions/control").catch(() => null);
+    return Boolean(control?.paused);
+  };
   const worker = new LocalPredictionWorker(
     home, api, factors, values.model!, infer, undefined,
     (stage) => api("/local-predictions/status", {
@@ -100,6 +104,7 @@ try {
     strategyRules,
     strategyRulesPath,
     rulesDir,
+    isPaused,
   );
   await worker.init();
   let stopping = false;
@@ -115,19 +120,27 @@ try {
     try {
       if ((await api("/status")).storage_mode !== "local")
         throw new Error("LOCAL_CORE_REQUIRED");
-      status = { ...(await worker.tick(new Date(), values["race-url"])), status: "healthy" };
+      if (await isPaused()) {
+        status = { status: "paused", checked_at: new Date().toISOString() };
+      } else {
+        status = { ...(await worker.tick(new Date(), values["race-url"])), status: "healthy" };
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      status = {
-        status: "failed",
-        checked_at: new Date().toISOString(),
-        error: /^(CORE_HTTP_\d+|CODEX_[A-Z_]+|LOCAL_[A-Z_]+)$/.test(message)
-          ? message
-          : "LOCAL_WORKER_FAILED",
-        // The immutable file that refused the write, when that is the cause.
-        ...(error instanceof LocalFileConflict ? { detail: error.file } : {}),
-      };
-      if (/CORE_HTTP_40[13]/.test(message)) stopping = true;
+      if (message === "LOCAL_WORKER_PAUSED") {
+        status = { status: "paused", checked_at: new Date().toISOString() };
+      } else {
+        status = {
+          status: "failed",
+          checked_at: new Date().toISOString(),
+          error: /^(CORE_HTTP_\d+|CODEX_[A-Z_]+|LOCAL_[A-Z_]+)$/.test(message)
+            ? message
+            : "LOCAL_WORKER_FAILED",
+          // The immutable file that refused the write, when that is the cause.
+          ...(error instanceof LocalFileConflict ? { detail: error.file } : {}),
+        };
+        if (/CORE_HTTP_40[13]/.test(message)) stopping = true;
+      }
     }
     await mkdir(home, { recursive: true });
     await writeFile(path.join(home, "status.json.tmp"), JSON.stringify(status));
@@ -154,7 +167,8 @@ try {
       ...("error" in status ? { error_code: status.error } : {}),
     });
     if (values.once || stopping) break;
-    for (let i = 0; i < 60 && !stopping; i++)
+    const waitSlices = status.status === "paused" ? 6 : 60;
+    for (let i = 0; i < waitSlices && !stopping; i++)
       await new Promise((resolve) => setTimeout(resolve, 5000));
   } while (!stopping);
 } finally {

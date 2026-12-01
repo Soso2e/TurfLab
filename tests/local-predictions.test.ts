@@ -726,3 +726,40 @@ it("sanitizes same-day prior races without future leaks and merges them into tre
   expect(obj(merged!.same_day).races).toBe(4);
   expect(obj(merged!.same_day).top3_inner_draw_share).toBe(1);
 });
+
+it("aborts AI invocation with LOCAL_WORKER_PAUSED when isPaused returns true", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "turflab-paused-"));
+  const infer = vi.fn();
+  const helperInfer = vi.fn();
+  const api = async (routePath: string): Promise<Row> => {
+    if (routePath === "/daily-state") return { races: [] };
+    if (routePath === "/local-predictions/nar-csv/pending?include_data=1") return { files: [] };
+    return {};
+  };
+  const worker = new LocalPredictionWorker(
+    home,
+    api,
+    "",
+    "gpt-6.2-sol",
+    infer,
+    24,
+    undefined,
+    10,
+    helperInfer,
+    "gemini-4-hydrogen-medium",
+    6,
+    false,
+    "",
+    undefined,
+    undefined,
+    async () => true,
+  );
+  await worker.init();
+  await expect(
+    (worker as unknown as {
+      generate(key: string, prompt: string): Promise<Row | null>;
+    }).generate("2026-12-01-research-1", "test"),
+  ).rejects.toThrow("LOCAL_WORKER_PAUSED");
+  expect(infer).not.toHaveBeenCalled();
+  expect(helperInfer).not.toHaveBeenCalled();
+});
