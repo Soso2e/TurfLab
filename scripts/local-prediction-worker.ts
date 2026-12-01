@@ -520,6 +520,7 @@ export class LocalPredictionWorker {
     private strategyRules = "",
     private strategyRulesPath?: string,
     private rulesDir?: string,
+    private isPaused?: () => Promise<boolean>,
   ) {
     this.exchange = path.join(home, "exchange");
     this.oddsStore = new OddsStore(home);
@@ -572,6 +573,7 @@ export class LocalPredictionWorker {
   }
 
   private async generate(key: string, prompt: string, webSearch = true): Promise<Row | null> {
+    if (await this.isPaused?.()) throw new Error("LOCAL_WORKER_PAUSED");
     const dir = path.join(this.home, "jobs", key);
     await mkdir(dir, { recursive: true });
     const result = path.join(dir, "validated.json");

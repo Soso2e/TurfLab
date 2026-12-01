@@ -563,10 +563,33 @@ export class TurfCoordinator {
         const bridgePath = new URL(request.url).pathname;
         if (/^\/api\/boatrace(?:\/|$)/.test(bridgePath))
           return await this.boat.route(request);
+        if (bridgePath === "/api/local-predictions/control") {
+          requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
+          if (request.method === "GET") {
+            const control = await this.state.storage.get<Row>("local-predictions-control") ?? { paused: false };
+            return response({
+              paused: Boolean(control.paused),
+              updated_at: control.updated_at ?? null,
+              updated_by: control.updated_by ?? null,
+            });
+          }
+          requireCondition(request.method === "POST", "POSTが必要です", 405);
+          const input = await readBody(request);
+          requireCondition(typeof input.paused === "boolean", "paused(boolean)が必要です");
+          const updatedBy = ["ui", "cli"].includes(String(input.updated_by)) ? String(input.updated_by) : "ui";
+          const nextControl = {
+            paused: input.paused,
+            updated_at: new Date().toISOString(),
+            updated_by: updatedBy,
+          };
+          await this.state.storage.put("local-predictions-control", nextControl);
+          return response(nextControl);
+        }
         if (bridgePath === "/api/local-predictions/status") {
           requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
           if (request.method === "GET") {
             const status = await this.state.storage.get<Row>("local-predictions-status") ?? { status: "disabled" };
+            const control = await this.state.storage.get<Row>("local-predictions-control") ?? { paused: false };
             const plans = await this.state.storage.get<Row>("local-prediction-bet-plans");
             const provisional = await this.state.storage.get<Row>("local-prediction-provisional");
             const external = await this.state.storage.get<Row>("local-prediction-external-forecasts");
@@ -574,6 +597,9 @@ export class TurfCoordinator {
             const ledger = await this.state.storage.get<Row>("local-prediction-ledger");
             return response({
               ...status,
+              paused: Boolean(control.paused),
+              control_updated_at: control.updated_at ?? null,
+              control_updated_by: control.updated_by ?? null,
               ...plans,
               ...provisional,
               ...external,
@@ -583,7 +609,7 @@ export class TurfCoordinator {
           }
           requireCondition(request.method === "POST", "POSTが必要です", 405);
           const input = await readBody(request);
-          requireCondition(["healthy", "failed", "running"].includes(String(input.status)), "状態が不正です");
+          requireCondition(["healthy", "failed", "running", "paused"].includes(String(input.status)), "状態が不正です");
           const {
             race_bet_plans,
             race_bet_plans_date,

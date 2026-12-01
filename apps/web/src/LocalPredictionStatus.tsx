@@ -4,14 +4,24 @@ import { obj, rows, type Row } from "../../../packages/shared/src/domain";
 export function LocalPredictionStatus({
   api,
 }: {
-  api: (path: string) => Promise<Row>;
+  api: (path: string, body?: unknown) => Promise<Row>;
 }) {
   const [state, setState] = useState<Row>();
+  const [savingControl, setSavingControl] = useState(false);
+  const [controlError, setControlError] = useState<string>();
   const latest = useRef(api);
   latest.current = api;
+  const load = async () => {
+    try {
+      const value = await latest.current("/local-predictions/status");
+      setState(value);
+    } catch {
+      setState({ status: "unavailable" });
+    }
+  };
   useEffect(() => {
     let active = true;
-    const load = async () => {
+    const poll = async () => {
       try {
         const value = await latest.current("/local-predictions/status");
         if (active) setState(value);
@@ -19,13 +29,29 @@ export function LocalPredictionStatus({
         if (active) setState({ status: "unavailable" });
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), 30_000);
+    void poll();
+    const timer = setInterval(() => void poll(), 30_000);
     return () => {
       active = false;
       clearInterval(timer);
     };
   }, []);
+  const isPaused = Boolean(state?.paused);
+  const togglePaused = async () => {
+    setSavingControl(true);
+    setControlError(undefined);
+    try {
+      await latest.current("/local-predictions/control", {
+        paused: !isPaused,
+        updated_by: "ui",
+      });
+      await load();
+    } catch (error) {
+      setControlError(error instanceof Error ? error.message : "操作に失敗しました");
+    } finally {
+      setSavingControl(false);
+    }
+  };
   const stale =
     state?.checked_at &&
     Date.now() - Date.parse(String(state.checked_at)) > 20 * 60_000;
@@ -41,16 +67,38 @@ export function LocalPredictionStatus({
     <section className="sync-status">
       <h3>ローカル自動予想</h3>
       <p>
-        {stale
-          ? "稼働確認待ち"
-          : state?.status === "healthy"
-            ? "処理サイクル正常"
-            : state?.status === "running"
-              ? "実行中 · " + String(state.stage)
-            : state?.status === "failed"
-              ? "処理を確認してください"
-              : "未接続"}
+        {isPaused
+          ? "一時停止中（Codex / Antigravity 自動収集・予想を停止中）"
+          : stale
+            ? "稼働確認待ち"
+            : state?.status === "healthy"
+              ? "処理サイクル正常"
+              : state?.status === "running"
+                ? "実行中 · " + String(state.stage)
+                : state?.status === "paused"
+                  ? "一時停止中（Codex / Antigravity 停止）"
+                  : state?.status === "failed"
+                    ? "処理を確認してください"
+                    : "未接続"}
       </p>
+      <div className="actions">
+        <button
+          type="button"
+          className={isPaused ? "primary" : "secondary"}
+          disabled={savingControl || state == null}
+          onClick={() => void togglePaused()}
+        >
+          {savingControl
+            ? "切替中..."
+            : isPaused
+              ? "自動収集・予想を再開"
+              : "自動収集・予想を停止"}
+        </button>
+      </div>
+      {controlError && <p className="error">{controlError}</p>}
+      {isPaused && (stale || state?.status === "disabled") && (
+        <p>※ ワーカープロセス自体が停止中の場合は、PC側で npm run predictions:start が必要です。</p>
+      )}
       <p>
         最終確認 {checkedAt}
         {state?.success != null && <> ／ 正式予想保存 {String(state.success)}件</>}

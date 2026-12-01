@@ -28,9 +28,15 @@ npm run predictions:local -- --once
 npm run predictions:local -- --once --race-url "<公式出馬表のHTTPS URL>"
 ./scripts/windows/Start-LocalPredictions.ps1
 ./scripts/windows/Stop-LocalPredictions.ps1
+# 自動収集・予想（Codex/Antigravity）を完全に停止・無効化する（Watchdog等での自動再開も抑止）
+./scripts/windows/Disable-LocalPredictions.ps1
+npm run predictions:stop
+# 無効化を解除して再開する
+./scripts/windows/Enable-LocalPredictions.ps1 -Start
+npm run predictions:start
 ```
 
-DataHome は既定 `%LOCALAPPDATA%\TurfLab`。`--data-home` またはPowerShellの `-DataHome` で指定できる。`local-predictions/enabled` ファイルがあれば既存のStart-Allで起動する。StopはCLIの子プロセスを含む所有プロセスツリーを停止する。
+DataHome は既定 `%LOCALAPPDATA%\TurfLab`。`--data-home` またはPowerShellの `-DataHome` で指定できる。`local-predictions/enabled` ファイルがあれば既存のStart-Allで起動する。`Disable-LocalPredictions.ps1`（`npm run predictions:stop`）は `local-predictions/enabled` を削除して `local-predictions/disabled` を置き、実行中のプロセスツリーを停止するため、定期Watchdogやログオン時起動でも再起動されなくなる。StopはCLIの子プロセスを含む所有プロセスツリーを停止する。
 
 CLIは1回15分を上限として直列に実行する。1日の呼出し上限は3枠に分ける：調査系（出馬表・近走・馬場・発走前の再調査。補助モデルGemini）24回、予想（Codex/Claude Code）6回、公式結果の確認と翌日レビュー10回。どの枠が上限に達しても他の枠は止まらない。1回のジョブが失敗して成否不明になった場合、同じジョブは再発行せず、保存ファイルとプロセス停止を確認して復旧する。認証401/403はWorkerを停止。通常の接続障害は次の周期でAPIから再確認する。
 
