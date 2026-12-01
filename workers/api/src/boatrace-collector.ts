@@ -1,3 +1,4 @@
+import { hash } from "../../../packages/shared/src/domain";
 import {
   BOAT_STAKE, BoatDataMissing, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatExhibition, type BoatRecord,
 } from "../../../packages/shared/src/boatrace";
@@ -115,6 +116,9 @@ export class BoatCollector {
     this.sql.exec("CREATE INDEX IF NOT EXISTS boat_capture ON boat_races(capture_next, cutoff)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS boat_result ON boat_races(result_next)");
     this.collection.initialize();
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_archive_imports (
+      date TEXT PRIMARY KEY, hash TEXT NOT NULL
+    )`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_result_revisions (
       id TEXT NOT NULL, fetched_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, fetched_at)
     )`);
@@ -430,7 +434,7 @@ export class BoatCollector {
       });
     } catch (err) {
       const stored = JSON.parse(row.body) as BoatRecord;
-      if (!stored.result) stored.issue = message(err);
+      if (!stored.result || stored.freeze) stored.issue = message(err);
       const now = Date.now();
       this.save(stored, 0, row.cutoff > 0 && now < row.cutoff + 3 * DAY ? cycleStart(now) + CYCLE : 0);
     }
@@ -475,7 +479,7 @@ export class BoatCollector {
       if (!urgent) await Promise.all(results.map((row) => this.result(row)));
       if (this.historicalSeedDate !== sync.date) {
         const previousDates = this.sql.exec<{ date: string }>(
-          "SELECT DISTINCT date FROM boat_races WHERE date < ? ORDER BY date DESC", sync.date,
+          "SELECT DISTINCT date FROM boat_races WHERE date < ? AND date NOT IN (SELECT date FROM boat_archive_imports) ORDER BY date DESC", sync.date,
         ).toArray();
         for (const { date } of previousDates) this.collection.seed(date, now);
         this.historicalSeedDate = sync.date;
@@ -512,8 +516,9 @@ export class BoatCollector {
    * TurfLab-data) into an empty date of this collector. This is the
    * migration path for moving the collector to a new Core: archives are
    * the durable record, and imported rows are written with their live
-   * scheduling fields neutralised (capture_next / result_next = 0), so a
-   * restored day is never re-collected or re-settled. The whole import is
+   * purchase scheduling disabled. Only already-frozen, pending purchases
+   * may resume result collection; settled history is never re-settled.
+   * The whole import is
    * one storage transaction; any invalid row rolls everything back.
    *
    * Guards: collection must be disabled, the date must be in the past,
@@ -534,13 +539,20 @@ export class BoatCollector {
     if (date >= japanDate()) return fail(400, "過去の開催日だけ取り込めます");
     if ((await this.status()).enabled)
       return fail(409, "収集を停止してから取り込んでください");
+    const digest = await hash(archive);
+    const receipt = this.sql.exec<{ hash: string }>(
+      "SELECT hash FROM boat_archive_imports WHERE date = ?", date).toArray()[0];
+    if (receipt) {
+      if (receipt.hash !== digest) return fail(409, "取り込み済みの日付ですがアーカイブのハッシュが異なります");
+      return { status: 200, body: { status: "already_imported", date, hash: digest } };
+    }
     const records = archive.records as BoatRecord[] | undefined;
     if (!Array.isArray(records) || !records.length)
       return fail(400, "アーカイブにレースがありません");
     const ids = new Set<string>();
     for (const record of records) {
       if (!record || typeof record.id !== "string" || !ID_PATTERN.test(record.id) ||
-          record.date !== date || ids.has(record.id))
+          record.date !== date || !record.id.startsWith(date + "-") || ids.has(record.id))
         return fail(400, "レースIDまたは日付が不正です");
       ids.add(record.id);
     }
@@ -551,10 +563,19 @@ export class BoatCollector {
       race_id: string; hour: number; stake: number; payout: number | null; refund: number | null;
     }[];
     if (!Array.isArray(bets) || bets.some((b) => !ids.has(b?.race_id) ||
-        !Number.isInteger(b?.hour) || !Number.isInteger(b?.stake) ||
-        !(b?.payout == null || Number.isInteger(b.payout)) ||
-        !(b?.refund == null || Number.isInteger(b.refund))))
+        !Number.isSafeInteger(b?.hour) || !Number.isSafeInteger(b?.stake) || b.stake <= 0 ||
+        !(b?.payout == null || (Number.isSafeInteger(b.payout) && b.payout >= 0)) ||
+        !(b?.refund == null || (Number.isSafeInteger(b.refund) && b.refund >= 0))))
       return fail(400, "自動購入の形式が不正です");
+    const pending = new Set(bets.filter((b) => b.payout == null).map((b) => b.race_id));
+    for (const record of records) {
+      if (!pending.has(record.id)) continue;
+      const freeze = record.freeze;
+      if (!freeze || !Number.isFinite(Date.parse(freeze.cutoff)) ||
+          !Array.isArray(freeze.plans?.adjusted?.tickets) || freeze.plans.adjusted.tickets.length !== 2 ||
+          freeze.plans.adjusted.tickets.some((ticket) => !Number.isFinite(ticket.odds) || ticket.odds < 1))
+        return fail(400, "未精算の自動購入に有効な凍結予想がありません");
+    }
     const research = (archive.research ?? []) as B11ResearchRecord[];
     if (!Array.isArray(research) || research.some((r) => !ids.has(r?.raceId) ||
         r?.date !== date || typeof r?.frozenAt !== "string" || !r.frozenAt))
@@ -579,11 +600,11 @@ export class BoatCollector {
       for (const record of records) {
         const cutoff = Date.parse(record.freeze?.cutoff ?? record.cutoff ?? "") || 0;
         this.sql.exec(
-          "INSERT INTO boat_races (id, date, body, cutoff, capture_next, result_next) VALUES (?, ?, ?, ?, 0, 0)",
-          record.id, date, JSON.stringify(record), cutoff);
+          "INSERT INTO boat_races (id, date, body, cutoff, capture_next, result_next) VALUES (?, ?, ?, ?, 0, ?)",
+          record.id, date, JSON.stringify(record), cutoff, pending.has(record.id) ? Date.now() : 0);
       }
       for (const revision of revisions)
-        this.sql.exec("INSERT OR IGNORE INTO boat_result_revisions VALUES (?, ?, ?)",
+        this.sql.exec("INSERT INTO boat_result_revisions VALUES (?, ?, ?)",
           revision.raceId, revision.result.evidence.fetchedAt, JSON.stringify(revision.result));
       for (const bet of bets)
         this.sql.exec("INSERT INTO boat_auto_bets VALUES (?, ?, ?, ?, ?)",
@@ -595,11 +616,12 @@ export class BoatCollector {
         this.sql.exec("INSERT INTO boat_shadow_predictions (race_id, date, frozen_at, body) VALUES (?, ?, ?, ?)",
           record.raceId, date, record.frozenAt, JSON.stringify(record));
       observationCount = this.collection.importArchive(observations);
+      this.sql.exec("INSERT INTO boat_archive_imports (date, hash) VALUES (?, ?)", date, digest);
     });
     return {
       status: 200,
       body: {
-        status: "imported", date, races: records.length, revisions: revisions.length,
+        status: "imported", date, hash: digest, pending: pending.size, races: records.length, revisions: revisions.length,
         autoBets: bets.length, research: research.length,
         shadowPredictions: shadow.length, officialObservations: observationCount,
       },

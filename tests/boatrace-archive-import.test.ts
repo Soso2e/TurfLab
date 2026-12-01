@@ -62,6 +62,10 @@ function archiveFixture() {
     date: DATE,
     cutoff: `${DATE}T15:27:00+09:00`,
     entries: [],
+    ...(id === RACE2 ? { freeze: {
+      cutoff: `${DATE}T15:27:00+09:00`,
+      plans: { adjusted: { tickets: [{ combination: "1-2-3", odds: 5 }, { combination: "1-2-4", odds: 6 }] } },
+    } } : {}),
   });
   return {
     version: "boatrace-archive-v1",
@@ -142,11 +146,37 @@ describe("boatrace archive import", () => {
     expect(status.bankroll).toMatchObject({ stake: 400, payout: 540, pending: 200 });
   });
 
-  it("refuses a second import of the same date", async () => {
+  it("accepts an identical retry but rejects a different snapshot", async () => {
     const { state } = fakeState();
     const collector = new BoatCollector(state, source);
     expect((await post(collector, archiveFixture())).status).toBe(200);
-    expect((await post(collector, archiveFixture())).status).toBe(409);
+    const retry = await post(collector, archiveFixture());
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ status: "already_imported" });
+    const changed = archiveFixture();
+    changed.autoBets[0].payout = 999;
+    expect((await post(collector, changed)).status).toBe(409);
+  });
+
+  it("schedules only pending purchases for result retrieval, never purchase capture", async () => {
+    const { state, database } = fakeState();
+    const collector = new BoatCollector(state, source);
+    expect((await post(collector, archiveFixture())).status).toBe(200);
+    const rows = database.prepare("SELECT id, capture_next, result_next FROM boat_races ORDER BY id").all() as
+      { id: string; capture_next: number; result_next: number }[];
+    expect(rows[0]).toMatchObject({ id: RACE1, capture_next: 0, result_next: 0 });
+    expect(rows[1].id).toBe(RACE2);
+    expect(rows[1].capture_next).toBe(0);
+    expect(rows[1].result_next).toBeGreaterThan(0);
+  });
+
+  it("rejects a pending purchase without a frozen prediction", async () => {
+    const { state, database } = fakeState();
+    const collector = new BoatCollector(state, source);
+    const fixture = archiveFixture();
+    fixture.records = fixture.records.map((row) => ({ ...row, freeze: undefined }));
+    expect((await post(collector, fixture)).status).toBe(400);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM boat_races").get()).toMatchObject({ n: 0 });
   });
 
   it("refuses to import while collection is enabled", async () => {

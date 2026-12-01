@@ -4,6 +4,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { obj, type Row } from "../packages/shared/src/domain";
 import { extractJson, predictWithCodex } from "./local-codex";
+import { aiChildEnv, configuredCodexModel } from "./ai-child-env";
 import { emitOperationalEvent } from "../packages/shared/src/operational-event";
 
 // agyのrun_command(シェル実行)は、Windowsで実行のたびに一瞬コンソールが出る。
@@ -37,20 +38,7 @@ export async function predictWithGemini(
   void webSearch;
   await mkdir(directory, { recursive: true });
   const output = path.join(directory, "answer.json");
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of [
-    "PATH",
-    "SystemRoot",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "USERPROFILE",
-    "HOME",
-    "APPDATA",
-    "LOCALAPPDATA",
-  ]) {
-    if (process.env[key]) env[key] = process.env[key];
-  }
+  const env = aiChildEnv();
 
   const geminiPrompt =
     prompt +
@@ -172,6 +160,6 @@ export async function predictWithHelper(
       to_provider: "codex-cli",
       error_code: /^[A-Z][A-Z0-9_]{0,79}$/.test(message) ? message : "AI_INVOKE_FAILED",
     });
-    return await codexRunner(directory, prompt, "gpt-6.2-sol", webSearch);
+    return await codexRunner(directory, prompt, configuredCodexModel(), webSearch);
   }
 }

@@ -124,9 +124,11 @@ npx tsx scripts/restore-chunked.ts --file turflab-YYYYMMDD-HHmmss.json --data-ho
 競艇コレクタのテーブルはCoreバックアップに含まれない。移行時は、GitHub同期が TurfLab-data に保存した日次アーカイブ（`boatrace/<date>/archive-<sha256>.json`）を新しいCoreへ取り込む。
 
 ```powershell
-npx tsx scripts/boatrace-archive-import.ts --dir <TurfLab-dataのクローン> --data-home <DataHome> [--origin https://...] [--remote-core]
+npx tsx scripts/boatrace-archive-import.ts --dir <TurfLab-dataのクローン> --data-home <DataHome> [--origin https://...] [--remote-core] [--through YYYY-MM-DD] [--dry-run]
 ```
 
-- 取り込み先は POST /api/boatrace/archive/import。収集が無効で、その日付がまだ空のときだけ受け付ける（過去日限定）。全行を単一トランザクションで書き、取り込んだ日は再収集・再精算の対象にならない（capture_next / result_next = 0 で固定）。
-- クライアントはファイル名のハッシュ（canonical JSONのsha256）を検証し、同一日の複数スナップショットからは最も完全なもの（結果確定レース数→改訂数→レース数）を選ぶ。取り込み済みの日はスキップとして報告されるため、全期間の再実行は安全。
+- 収集停止・過去日限定。旧Coreを最終同期してから、開催日の最初のレースより前に切り替える。当日分は対象外（deferred と報告）。旧Coreが当日すでに稼働した場合は、翌日の切り替えに延期する。
+- まず --dry-run で論理行数（取込receiptを含む）・未精算数・対象日を確認する。SQLiteインデックス等の追加書き込みは含まないため、Cloudflareの実際の上限には余裕を持たせる。dry-runはCoreへ接続しない。
+- 取り込み先は POST /api/boatrace/archive/import。全行とハッシュreceiptを単一トランザクションで書く。過去日の新規購入は禁止。未精算の凍結済み購入だけ結果取得を再開し、既存の精算済み購入は再精算しない。古い未精算は公式結果取得に失敗した場合、手動確認が必要。
+- ファイル名のハッシュ検証、最も完全なスナップショット選択、取込後の読返しハッシュ照合を行う。同じハッシュのreceiptだけが正常スキップとなり、異なるアーカイブや収集停止忘れは失敗として扱う。
 - 学習済みモデル（boat_shadow_models）は取り込まない。取り込んだレースから自動で再適合される。
