@@ -21,6 +21,7 @@
     "test:hra": "node scripts/run-tool.mjs tsx scripts/horse-result-analysis-smoke.ts",
     "boatrace:verify": "node scripts/run-tool.mjs tsx scripts/boatrace-verify.ts",
     "boatrace:research": "node scripts/run-tool.mjs tsx scripts/boatrace-research-cli.ts",
+    "boatrace:benchmark": "node scripts/run-tool.mjs tsx scripts/boatrace-model-benchmark.ts",
     "c2:status": "node scripts/run-tool.mjs tsx scripts/c2-status.ts",
     "predictions:local": "node scripts/run-tool.mjs tsx scripts/local-predictions.ts",
     "predictions:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Disable-LocalPredictions.ps1",

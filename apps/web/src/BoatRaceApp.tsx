@@ -88,6 +88,7 @@ type RaceDetail = {
     predictions: {
       B13v2Pre?: { tickets: string[]; top5: { combination: string; probability: number }[] };
       B13v3Ex?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+      B13v4?: { tickets: string[]; top5: { combination: string; probability: number }[] };
     };
   };
   race: BoatRecord;
@@ -226,8 +227,15 @@ function RacePage({ detail }: { detail: RaceDetail }) {
       )}
       {detail.shadowPrediction?.predictions.B13v3Ex && (
         <p className="boat-muted">
-          B13v3Ex（展示傾向モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          B13v3Ex（メイン・展示傾向モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
           {detail.shadowPrediction.predictions.B13v3Ex.top5.slice(0, 3)
+            .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+      {detail.shadowPrediction?.predictions.B13v4 && (
+        <p className="boat-muted">
+          B13v4（仮想運用・展開／2着強化モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          {detail.shadowPrediction.predictions.B13v4.top5.slice(0, 3)
             .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
         </p>
       )}
