@@ -41,6 +41,7 @@ export interface BoatExhibition {
   evidence: Evidence | null;
   entries: Exhibition[];
   times?: Partial<Record<number, number>>;
+  tilts?: Partial<Record<number, number>>;
 }
 
 export interface BoatCapture {
@@ -72,6 +73,7 @@ export interface BoatFreeze {
     exhibitionST: string | null;
     exhibitionCourse: number | null;
     exhibitionSeconds: number | null;
+    exhibitionTilt?: number | null;
   })[];
   evidence: { exacta: Evidence; trifecta: Evidence; exhibition: Evidence | null };
   updatedAt: { exacta: string; trifecta: string };
@@ -147,6 +149,9 @@ export function freezeBoatRace(race: BoatRace, capture: BoatCapture, now: Date):
       exhibitionST: shown?.st ?? null,
       exhibitionCourse: shown?.course ?? null,
       exhibitionSeconds: exhibition.evidence ? exhibition.times?.[boat] ?? null : null,
+      ...(exhibition.evidence && exhibition.tilts && Object.keys(exhibition.tilts).length > 0
+        ? { exhibitionTilt: exhibition.tilts[boat] ?? null }
+        : {}),
     };
   });
   const exactaCandidates = BOATS.slice(1).map((boat) => oddsTicket(exacta.prices, `1-${boat}`));
