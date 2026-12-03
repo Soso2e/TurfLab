@@ -8,6 +8,7 @@ import { decideB11, gradePoint } from "./boatrace-b11";
 import { b13Distribution, fitB13, topThree } from "./boatrace-b13";
 
 export const B13V2_VERSION = "b13-context-pl-shadow-v2" as const;
+export const B13V3EX_VERSION = "b13-exhibition-tendency-pl-v3" as const;
 export const VIRTUAL_BANKROLL_INITIAL_YEN = 100_000 as const;
 export const B13V2_CONFIG = {
   iterations: 350,
@@ -40,7 +41,54 @@ export const B13V2_NOEX_FEATURE_NAMES = [
   "race_b1_minus_others",
 ] as const;
 
-export type B13V2ModelId = "B13v2Pre" | "B13v2" | "B13v2NoEx" | "B13" | "B01" | "B02" | "FIXED123" | "B11";
+export const B13V3EX_FEATURE_NAMES = [
+  "lane_1", "lane_2", "lane_3", "lane_4", "lane_5", "lane_6",
+  "grade_c1", "grade_c2", "grade_c3", "grade_c4", "grade_c5", "grade_c6",
+  "ex_course_2", "ex_course_3", "ex_course_4", "ex_course_5", "ex_course_6",
+  "boat1_non_wakunari",
+  "ex_time_z",
+  "ex_time_rank1",
+  "ex_time_rank56",
+  "ex_f_shallow",
+  "ex_f_deep",
+  "ex_st_slow20",
+  "tilt",
+  "outer_tilt_plus",
+  "race_time_std",
+  "race_st_std",
+  "race_inner_desc",
+  "race_b1_minus_others",
+  "race_ex_wakunari",
+] as const;
+
+export type B13V2ModelId = "B13v2Pre" | "B13v3Ex" | "B13v2" | "B13v2NoEx" | "B13" | "B01" | "B02" | "FIXED123" | "B11";
+
+export type ExhibitionScenario =
+  | "in_dominant"
+  | "in_vulnerable"
+  | "course_change"
+  | "outer_attack"
+  | "standard"
+  | "unavailable";
+
+export interface ExhibitionTendency {
+  scenario: ExhibitionScenario;
+  label: string;
+  summary: string;
+  highlights: string[];
+  metrics: {
+    c1Boat: number | null;
+    c1TimeRank: number | null;
+    c1St: number | null;
+    wakunari: boolean | null;
+    exhibitionOrder: string | null;
+    fastestTimeBoats: number[];
+    outerTiltPlusBoats: number[];
+    shallowFlyingBoats: number[];
+    deepFlyingBoats: number[];
+    slowStBoats: number[];
+  };
+}
 
 export interface B13V2RaceFeatures {
   hasAllGrades: boolean;
@@ -53,11 +101,15 @@ export interface B13V2RaceFeatures {
   hasCompleteExhibition: boolean;
   exhibitionWakunari: boolean | null;
   exhibitionOrder: string | null;
+  exhibitionCourses?: (number | null)[];
   timeStd: number | null;
   timeZ: (number | null)[];
+  timeRanks?: (number | null)[];
   stStd: number | null;
+  exhibitionSTs?: (number | null)[];
   exhibitionF: (boolean | null)[];
   exhibitionFDepth: (number | null)[];
+  exhibitionTilts?: (number | null)[];
 }
 
 export interface B13V2NormStats {
@@ -72,8 +124,8 @@ export interface B13V2NormStats {
 }
 
 export interface B13V2FittedModel {
-  version: typeof B13V2_VERSION;
-  kind: "full" | "noex";
+  version: typeof B13V2_VERSION | typeof B13V3EX_VERSION;
+  kind: "full" | "noex" | "v3ex";
   weights: number[];
   norm: B13V2NormStats;
   trainingCount: number;
@@ -125,6 +177,7 @@ export function extractB13V2Features(
   let exhibitionFetchedAt: string | null = null;
   const courseMap = new Map<number, number>();
   const timeMap = new Map<number, number>();
+  const tiltMap = new Map<number, number>();
   const stMap = new Map<number, number>();
   const fMap = new Map<number, boolean>();
   const fDepthMap = new Map<number, number>();
@@ -146,6 +199,7 @@ export function extractB13V2Features(
       for (const e of race.freeze.entries) {
         if (e.exhibitionCourse !== null) courseMap.set(e.boat, e.exhibitionCourse);
         if (e.exhibitionSeconds !== null && Number.isFinite(e.exhibitionSeconds)) timeMap.set(e.boat, e.exhibitionSeconds);
+        if (typeof e.exhibitionTilt === "number" && Number.isFinite(e.exhibitionTilt)) tiltMap.set(e.boat, e.exhibitionTilt);
         const parsed = parseExhibitionSt(e.exhibitionST, e.exhibitionF);
         if (parsed.signed !== null) stMap.set(e.boat, parsed.signed);
         if (parsed.isF !== null) fMap.set(e.boat, parsed.isF);
@@ -162,6 +216,11 @@ export function extractB13V2Features(
       if (race.exhibition.times) {
         for (const [k, v] of Object.entries(race.exhibition.times)) {
           if (typeof v === "number" && Number.isFinite(v)) timeMap.set(Number(k), v);
+        }
+      }
+      if (race.exhibition.tilts) {
+        for (const [k, v] of Object.entries(race.exhibition.tilts)) {
+          if (typeof v === "number" && Number.isFinite(v)) tiltMap.set(Number(k), v);
         }
       }
     }
@@ -181,13 +240,16 @@ export function extractB13V2Features(
 
   let timeStd: number | null = null;
   const timeZ: (number | null)[] = BOATS.map(() => null);
+  const timeRanks: (number | null)[] = BOATS.map(() => null);
   if (timeMap.size === 6) {
     const vals = BOATS.map((b) => timeMap.get(b)!);
     const mean = vals.reduce((a, b) => a + b, 0) / 6;
     const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / 6);
+    const sortedVals = [...vals].sort((a, b) => a - b);
     timeStd = sd;
     for (let i = 0; i < 6; i++) {
       timeZ[i] = sd > 1e-9 ? (vals[i] - mean) / sd : 0;
+      timeRanks[i] = sortedVals.indexOf(vals[i]) + 1;
     }
   }
 
@@ -198,6 +260,9 @@ export function extractB13V2Features(
     stStd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / 6);
   }
 
+  const exhibitionCourses = BOATS.map((b) => (courseMap.size === 6 ? (courseMap.get(b) ?? null) : null));
+  const exhibitionSTs = BOATS.map((b) => (stMap.size === 6 ? (stMap.get(b) ?? null) : null));
+  const exhibitionTilts = BOATS.map((b) => tiltMap.get(b) ?? null);
   const exhibitionF = BOATS.map((b) => (fMap.size === 6 ? (fMap.get(b) ?? null) : null));
   const exhibitionFDepth = BOATS.map((b) => (fDepthMap.size === 6 ? (fDepthMap.get(b) ?? null) : null));
   const hasCompleteExhibition = timeStd !== null && stStd !== null && exhibitionWakunari !== null && fMap.size === 6;
@@ -213,11 +278,15 @@ export function extractB13V2Features(
     hasCompleteExhibition,
     exhibitionWakunari,
     exhibitionOrder,
+    exhibitionCourses,
     timeStd,
     timeZ,
+    timeRanks,
     stStd,
+    exhibitionSTs,
     exhibitionF,
     exhibitionFDepth,
+    exhibitionTilts,
   };
 }
 
@@ -294,9 +363,201 @@ export function buildNoExFeatureMatrix(feat: B13V2RaceFeatures, norm: B13V2NormS
   });
 }
 
+/** 展示傾向強化版モデル（B13v3Ex）用の特徴量行列（6×31）。展示進入・展示タイム順位・展示F深さ・外枠チルトを組み込む。 */
+export function buildV3ExFeatureMatrix(feat: B13V2RaceFeatures, norm: B13V2NormStats): number[][] {
+  const gPoints = feat.hasAllGrades ? (feat.gradePoints as number[]) : [2.5, 2.5, 2.5, 2.5, 2.5, 2.5];
+  const gMean = gPoints.reduce((a, b) => a + b, 0) / 6;
+  const tStdC = feat.timeStd !== null ? (feat.timeStd - norm.timeStdMean) / norm.timeStdStd : 0;
+  const stStdC = feat.stStd !== null ? (feat.stStd - norm.stStdMean) / norm.stStdStd : 0;
+  const wakuC = feat.exhibitionWakunari !== null ? Number(feat.exhibitionWakunari) - norm.wakunariMean : 0;
+  const b1C = feat.b1MinusOthers !== null ? (feat.b1MinusOthers - norm.b1DiffMean) / norm.b1DiffStd : 0;
+  const idC = feat.innerDesc !== null ? Number(feat.innerDesc) - norm.innerDescMean : 0;
+
+  return BOATS.map((boat, i) => {
+    const v = new Array<number>(B13V3EX_FEATURE_NAMES.length).fill(0);
+    const slope = B13V2_CONFIG.innerSlope[i];
+    const b1Contrast = B13V2_CONFIG.b1FocusContrast[i];
+    const exCourse = feat.exhibitionCourses?.[i] ?? boat;
+    const rank = feat.timeRanks?.[i] ?? null;
+    const isF = feat.exhibitionF[i] === true;
+    const fDepth = feat.exhibitionFDepth[i] ?? 0;
+    const exSt = feat.exhibitionSTs?.[i] ?? null;
+    const tilt = feat.exhibitionTilts?.[i] ?? null;
+
+    v[i] = 1;
+    v[6 + i] = gPoints[i] - gMean;
+    if (exCourse >= 2 && exCourse <= 6) v[12 + (exCourse - 2)] = 1;
+    v[17] = boat === 1 && feat.exhibitionWakunari === false ? 1 : 0;
+    v[18] = feat.timeZ[i] ?? 0;
+    v[19] = rank === 1 ? 1 : 0;
+    v[20] = rank !== null && rank >= 5 ? 1 : 0;
+    v[21] = isF && fDepth < 0.10 ? 1 : 0;
+    v[22] = isF && fDepth >= 0.10 ? 1 : 0;
+    v[23] = !isF && exSt !== null && exSt >= 0.20 ? 1 : 0;
+    v[24] = tilt ?? 0;
+    v[25] = exCourse >= 4 && tilt !== null && tilt >= 0.5 ? 1 : 0;
+    v[26] = tStdC * slope;
+    v[27] = stStdC * slope;
+    v[28] = idC * slope;
+    v[29] = b1C * b1Contrast;
+    v[30] = wakuC * slope;
+    return v;
+  });
+}
+
+/** 展示情報からレース全体の展開傾向と注目シグナルを構造化して返す。 */
+export function analyzeExhibitionTendency(feat: B13V2RaceFeatures): ExhibitionTendency {
+  const emptyMetrics: ExhibitionTendency["metrics"] = {
+    c1Boat: null,
+    c1TimeRank: null,
+    c1St: null,
+    wakunari: feat.exhibitionWakunari,
+    exhibitionOrder: feat.exhibitionOrder,
+    fastestTimeBoats: [],
+    outerTiltPlusBoats: [],
+    shallowFlyingBoats: [],
+    deepFlyingBoats: [],
+    slowStBoats: [],
+  };
+  if (!feat.hasCompleteExhibition) {
+    return {
+      scenario: "unavailable",
+      label: "展示未確定",
+      summary: "完全な展示データ（進入・ST・タイム）が揃っていないため傾向未判定です。",
+      highlights: [],
+      metrics: emptyMetrics,
+    };
+  }
+
+  const courses = feat.exhibitionCourses ?? BOATS.map((b) => b);
+  const ranks = feat.timeRanks ?? BOATS.map(() => null);
+  const sts = feat.exhibitionSTs ?? BOATS.map(() => null);
+  const tilts = feat.exhibitionTilts ?? BOATS.map(() => null);
+
+  const c1Idx = courses.findIndex((c) => c === 1);
+  const c1Boat = c1Idx >= 0 ? BOATS[c1Idx] : null;
+  const c1TimeRank = c1Idx >= 0 ? (ranks[c1Idx] ?? null) : null;
+  const c1St = c1Idx >= 0 ? (sts[c1Idx] ?? null) : null;
+  const c1IsDeepF = c1Idx >= 0 && feat.exhibitionF[c1Idx] === true && (feat.exhibitionFDepth[c1Idx] ?? 0) >= 0.10;
+  const boat1Course = courses[0] ?? 1;
+
+  const fastestTimeBoats: number[] = [];
+  const outerTiltPlusBoats: number[] = [];
+  const shallowFlyingBoats: number[] = [];
+  const deepFlyingBoats: number[] = [];
+  const slowStBoats: number[] = [];
+  const outerFastBoats: number[] = [];
+
+  for (let i = 0; i < 6; i++) {
+    const boat = BOATS[i];
+    const course = courses[i] ?? boat;
+    const rank = ranks[i];
+    const tilt = tilts[i];
+    const st = sts[i];
+    const isF = feat.exhibitionF[i] === true;
+    const fDepth = feat.exhibitionFDepth[i] ?? 0;
+
+    if (rank === 1) {
+      fastestTimeBoats.push(boat);
+      if (course >= 4) outerFastBoats.push(boat);
+    }
+    if (course >= 4 && tilt !== null && tilt >= 0.5) outerTiltPlusBoats.push(boat);
+    if (isF) {
+      if (fDepth >= 0.10) deepFlyingBoats.push(boat);
+      else shallowFlyingBoats.push(boat);
+    } else if (st !== null && st >= 0.20) {
+      slowStBoats.push(boat);
+    }
+  }
+
+  const highlights: string[] = [];
+  if (feat.exhibitionWakunari === false && feat.exhibitionOrder) {
+    highlights.push(`進入変化あり（展示 ${feat.exhibitionOrder}）`);
+  }
+  if (fastestTimeBoats.length) {
+    highlights.push(`展示1位：${fastestTimeBoats.join("・")}号艇`);
+  }
+  if (outerTiltPlusBoats.length) {
+    highlights.push(`外枠チルト+0.5以上：${outerTiltPlusBoats.join("・")}号艇`);
+  }
+  if (shallowFlyingBoats.length) {
+    highlights.push(`展示F（浅〜中）：${shallowFlyingBoats.join("・")}号艇`);
+  }
+  if (deepFlyingBoats.length) {
+    highlights.push(`展示F（深F.10+）：${deepFlyingBoats.join("・")}号艇`);
+  }
+  if (slowStBoats.length) {
+    highlights.push(`展示ST遅れ(.20+)：${slowStBoats.join("・")}号艇`);
+  }
+
+  const metrics: ExhibitionTendency["metrics"] = {
+    c1Boat,
+    c1TimeRank,
+    c1St,
+    wakunari: feat.exhibitionWakunari,
+    exhibitionOrder: feat.exhibitionOrder,
+    fastestTimeBoats,
+    outerTiltPlusBoats,
+    shallowFlyingBoats,
+    deepFlyingBoats,
+    slowStBoats,
+  };
+
+  // シナリオ判定（39日・5,394レースの実証データに基づく優先順位）
+  const c1WeakTimeAndSt =
+    c1TimeRank !== null && c1TimeRank >= 5 && c1St !== null && c1St >= 0.15;
+  const c1VerySlowSt = c1St !== null && c1St >= 0.20;
+  if (boat1Course >= 2 || c1WeakTimeAndSt || c1VerySlowSt) {
+    return {
+      scenario: "in_vulnerable",
+      label: "イン波乱警戒",
+      summary:
+        boat1Course >= 2
+          ? "1号艇が展示で2コース以降へ押し出されており、イン逃げ率が大きく低下する傾向です。"
+          : "1コースの展示タイム下位またはST遅れが重なっており、2〜4コースの差し・まくりに注意が必要です。",
+      highlights,
+      metrics,
+    };
+  }
+  if (feat.exhibitionWakunari === false) {
+    return {
+      scenario: "course_change",
+      label: "進入変化あり",
+      summary: `展示進入が非枠なり（${feat.exhibitionOrder}）となっており、枠なり時よりイン1着率が低下する傾向です。`,
+      highlights,
+      metrics,
+    };
+  }
+  if ((outerTiltPlusBoats.length > 0 || outerFastBoats.length > 0) && (c1TimeRank === null || c1TimeRank >= 3)) {
+    return {
+      scenario: "outer_attack",
+      label: "外枠伸び攻め",
+      summary: "外枠（4〜6コース）に展示1位またはチルト+0.5以上の伸び仕様艇がおり、一撃や連対浮上に注意が必要です。",
+      highlights,
+      metrics,
+    };
+  }
+  if (c1TimeRank !== null && c1TimeRank <= 2 && c1St !== null && c1St <= 0.08 && !c1IsDeepF) {
+    return {
+      scenario: "in_dominant",
+      label: "イン盤石",
+      summary: "1コースが展示タイム上位かつ好スタートを見せており、イン逃げ信頼度が高い傾向です。",
+      highlights,
+      metrics,
+    };
+  }
+  return {
+    scenario: "standard",
+    label: "標準傾向",
+    summary: "極端な進入変化やイン崩れシグナルはなく、能力・コース序列通りの標準的な展示傾向です。",
+    highlights,
+    metrics,
+  };
+}
+
 function fitLinearPL(
   samples: readonly { features: B13V2RaceFeatures; order: readonly number[] }[],
-  kind: "full" | "noex",
+  kind: "full" | "noex" | "v3ex",
 ): B13V2FittedModel | null {
   if (!samples.length) return null;
   for (const s of samples) {
@@ -305,8 +566,10 @@ function fitLinearPL(
     }
   }
   const norm = computeNorm(samples.map((s) => s.features));
-  const featureNames = kind === "full" ? B13V2_FEATURE_NAMES : B13V2_NOEX_FEATURE_NAMES;
-  const builder = kind === "full" ? buildBoatFeatureMatrix : buildNoExFeatureMatrix;
+  const featureNames =
+    kind === "v3ex" ? B13V3EX_FEATURE_NAMES : kind === "full" ? B13V2_FEATURE_NAMES : B13V2_NOEX_FEATURE_NAMES;
+  const builder =
+    kind === "v3ex" ? buildV3ExFeatureMatrix : kind === "full" ? buildBoatFeatureMatrix : buildNoExFeatureMatrix;
   const matrices = samples.map((s) => ({ x: builder(s.features, norm), order: s.order }));
   const dim = featureNames.length;
   const w = new Array<number>(dim).fill(0);
@@ -342,7 +605,14 @@ function fitLinearPL(
   }
 
   const namedWeights = Object.fromEntries(featureNames.map((name, i) => [name, w[i]]));
-  return { version: B13V2_VERSION, kind, weights: w, norm, trainingCount: n, namedWeights };
+  return {
+    version: kind === "v3ex" ? B13V3EX_VERSION : B13V2_VERSION,
+    kind,
+    weights: w,
+    norm,
+    trainingCount: n,
+    namedWeights,
+  };
 }
 
 export function fitB13V2(samples: readonly { features: B13V2RaceFeatures; order: readonly number[] }[]) {
@@ -353,8 +623,17 @@ export function fitB13V2NoEx(samples: readonly { features: B13V2RaceFeatures; or
   return fitLinearPL(samples, "noex");
 }
 
+export function fitB13V3Ex(samples: readonly { features: B13V2RaceFeatures; order: readonly number[] }[]) {
+  return fitLinearPL(samples, "v3ex");
+}
+
 export function predictB13V2(model: B13V2FittedModel, features: B13V2RaceFeatures) {
-  const x = model.kind === "full" ? buildBoatFeatureMatrix(features, model.norm) : buildNoExFeatureMatrix(features, model.norm);
+  const x =
+    model.kind === "v3ex"
+      ? buildV3ExFeatureMatrix(features, model.norm)
+      : model.kind === "full"
+        ? buildBoatFeatureMatrix(features, model.norm)
+        : buildNoExFeatureMatrix(features, model.norm);
   const scores = x.map((row) => row.reduce((sum, v, k) => sum + v * model.weights[k], 0));
   const distribution = b13Distribution(scores);
   return { scores, distribution };
@@ -437,7 +716,7 @@ function recordOutcome(s: Stats, tickets: string[] | null, race: BoatRecord, uni
   s.hits += Number(hit);
 }
 
-const MODEL_IDS: B13V2ModelId[] = ["B13v2Pre", "B13v2", "B13v2NoEx", "B13", "B01", "B02", "FIXED123", "B11"];
+const MODEL_IDS: B13V2ModelId[] = ["B13v2Pre", "B13v3Ex", "B13v2", "B13v2NoEx", "B13", "B01", "B02", "FIXED123", "B11"];
 const initModels = () => Object.fromEntries(MODEL_IDS.map((id) => [id, makeStats()])) as Record<B13V2ModelId, Stats>;
 const finalizeModels = (m: Record<B13V2ModelId, Stats>) =>
   Object.fromEntries(MODEL_IDS.map((id) => [id, finishStats(m[id])])) as Record<B13V2ModelId, ReturnType<typeof finishStats>>;
@@ -504,6 +783,12 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
         order,
       })),
     );
+    const modelV3Ex = fitB13V3Ex(
+      trainingRaw.map(({ race, order }) => ({
+        features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }),
+        order,
+      })),
+    );
     const modelNoEx = fitB13V2NoEx(
       trainingRaw.map(({ race, order }) => ({
         features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }),
@@ -534,6 +819,14 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
               ? predictB13V2(modelNoEx, fPre)
               : null
           : null;
+      const predV3Ex =
+        status === "eligible"
+          ? fPre.hasCompleteExhibition && modelV3Ex
+            ? predictB13V2(modelV3Ex, fPre)
+            : modelNoEx
+              ? predictB13V2(modelNoEx, fPre)
+              : null
+          : null;
       const predNoEx = status === "eligible" && modelNoEx ? predictB13V2(modelNoEx, fPre) : null;
       const b11 = decideB11(BOATS.map((b) => race.entries.find((e) => e.boat === b)?.grade_original ?? null));
 
@@ -541,6 +834,7 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
         status === "eligible"
           ? {
               B13v2Pre: predPre!.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
+              B13v3Ex: predV3Ex!.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
               B13v2: predFull!.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
               B13v2NoEx: predNoEx!.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
               B13: b13Dist!.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
@@ -549,7 +843,17 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
               FIXED123: ["1-2-3"],
               B11: b11.status === "bet" ? b11.tickets : null,
             }
-          : { B13v2Pre: null, B13v2: null, B13v2NoEx: null, B13: null, B01: null, B02: null, FIXED123: null, B11: null };
+          : {
+              B13v2Pre: null,
+              B13v3Ex: null,
+              B13v2: null,
+              B13v2NoEx: null,
+              B13: null,
+              B01: null,
+              B02: null,
+              FIXED123: null,
+              B11: null,
+            };
 
       for (const id of MODEL_IDS) {
         // 同一予算条件（1レース200円）で比較するため FIXED123 も 1点200円換算で記録
@@ -579,6 +883,7 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
           }
         };
         addProbMetrics("B13v2Pre", predPre?.distribution ?? null);
+        addProbMetrics("B13v3Ex", predV3Ex?.distribution ?? null);
         addProbMetrics("B13v2", predFull?.distribution ?? null);
         addProbMetrics("B13v2NoEx", predNoEx?.distribution ?? null);
         addProbMetrics("B13", b13Dist);

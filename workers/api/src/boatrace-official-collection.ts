@@ -1,6 +1,6 @@
 import { BOATS, type BoatExhibition, type BoatRecord, type Evidence } from "../../../packages/shared/src/boatrace";
 import {
-  japanDate, officialUrl, parseExhibition, parseExhibitionTimes, parsePageCutoff, parseRacelist,
+  japanDate, officialUrl, parseBeforeInfoDetails, parsePageCutoff, parseRacelist,
   type BoatOfficialSource, type RacelistEntry,
 } from "./boatrace-official";
 
@@ -21,7 +21,12 @@ type ObservationBase = {
 };
 export type Observation = ObservationBase & (
   { kind: "racelist"; entries: RacelistEntry[] } |
-  { kind: "beforeinfo"; entries: BoatExhibition["entries"]; times: NonNullable<BoatExhibition["times"]> }
+  {
+    kind: "beforeinfo";
+    entries: BoatExhibition["entries"];
+    times: NonNullable<BoatExhibition["times"]>;
+    tilts?: NonNullable<BoatExhibition["tilts"]>;
+  }
 );
 
 export function exhibitionSize(exhibition: Pick<BoatExhibition, "entries" | "times">) {
@@ -118,7 +123,15 @@ export class BoatOfficialCollection {
       const base = { raceId: job.id, ...phase, evidence: page.evidence };
       const raw = job.kind === "racelist"
         ? { kind: job.kind, entries: parseRacelist(page) } as const
-        : { kind: job.kind, entries: parseExhibition(page), times: parseExhibitionTimes(page) } as const;
+        : (() => {
+            const details = parseBeforeInfoDetails(page);
+            return {
+              kind: job.kind,
+              entries: details.entries,
+              times: details.times,
+              ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
+            } as const;
+          })();
       const quality = raw.kind === "racelist" ? entrySize(raw.entries) : exhibitionSize(raw);
       // The official page can legitimately have no local starts or missing values.
       const complete = raw.kind === "racelist"
@@ -135,7 +148,12 @@ export class BoatOfficialCollection {
       }
       if (complete) {
         if (raw.kind === "beforeinfo" && phase.phase === "pre-cutoff") {
-          saveExhibition(job.id, deadline, { evidence: page.evidence, entries: raw.entries, times: raw.times });
+          saveExhibition(job.id, deadline, {
+            evidence: page.evidence,
+            entries: raw.entries,
+            times: raw.times,
+            ...(raw.tilts ? { tilts: raw.tilts } : {}),
+          });
         }
         this.finish(job, 0, null, job.post_attempts);
         return;

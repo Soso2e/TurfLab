@@ -8,11 +8,12 @@ import {
   b13Distribution, fitB13, topThree,
 } from "../../../packages/shared/src/boatrace-b13";
 import {
-  B13V2_CONFIG, B13V2_VERSION, evaluateB13V2, extractB13V2Features, fitB13V2, fitB13V2NoEx,
-  predictB13V2, VIRTUAL_BANKROLL_INITIAL_YEN, type B13V2FittedModel, type B13V2RaceFeatures,
+  analyzeExhibitionTendency, B13V2_CONFIG, B13V2_VERSION, B13V3EX_VERSION, evaluateB13V2,
+  extractB13V2Features, fitB13V2, fitB13V2NoEx, fitB13V3Ex, predictB13V2,
+  VIRTUAL_BANKROLL_INITIAL_YEN, type B13V2FittedModel, type B13V2RaceFeatures,
 } from "../../../packages/shared/src/boatrace-b13-v2";
 import {
-  BoatOfficialSource, japanDate, officialUrl, parseExhibition, parseExhibitionTimes, parseOdds,
+  BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
   parseProgram, parseResult, parseVenues,
 } from "./boatrace-official";
 import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH } from "./boatrace-official-collection";
@@ -53,6 +54,7 @@ export interface ShadowPredictionRecord {
   trainingCount: number;
   predictions: {
     B13v2Pre: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
+    B13v3Ex?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2NoEx: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -66,6 +68,7 @@ interface CachedDayModels {
   date: string;
   trainingCount: number;
   modelPre: B13V2FittedModel | null;
+  modelV3Ex?: B13V2FittedModel | null;
   modelFull: B13V2FittedModel | null;
   modelNoEx: B13V2FittedModel | null;
   b13Weights: number[] | null;
@@ -159,6 +162,9 @@ export class BoatCollector {
     const modelPre = fitB13V2(
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
     );
+    const modelV3Ex = fitB13V3Ex(
+      trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
+    );
     const modelFull = fitB13V2(
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: false }), order })),
     );
@@ -166,7 +172,7 @@ export class BoatCollector {
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
     );
     const b13Weights = fitB13(trainingRaw.map((t) => t.order));
-    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelFull, modelNoEx, b13Weights };
+    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelV3Ex, modelFull, modelNoEx, b13Weights };
     this.sql.exec("INSERT OR REPLACE INTO boat_shadow_models (date, body) VALUES (?, ?)", date, JSON.stringify(built));
     return built;
   }
@@ -196,6 +202,7 @@ export class BoatCollector {
     const predNoEx = predictB13V2(models.modelNoEx, fPre);
     const preUsedNoEx = !fPre.hasCompleteExhibition;
     const predPre = fPre.hasCompleteExhibition ? predictB13V2(models.modelPre, fPre) : predNoEx;
+    const predV3Ex = fPre.hasCompleteExhibition && models.modelV3Ex ? predictB13V2(models.modelV3Ex, fPre) : predNoEx;
     const b13Dist = b13Distribution(models.b13Weights);
 
     const pick = (dist: readonly { combination: string; probability: number }[]) => ({
@@ -217,6 +224,7 @@ export class BoatCollector {
       trainingCount: models.trainingCount,
       predictions: {
         B13v2Pre: { version: B13V2_VERSION, ...pick(predPre.distribution) },
+        B13v3Ex: { version: B13V3EX_VERSION, ...pick(predV3Ex.distribution) },
         B13v2: { version: B13V2_VERSION, ...pick(predFull.distribution) },
         B13v2NoEx: { version: B13V2_VERSION, ...pick(predNoEx.distribution) },
         B13: { version: "b13-lane-pl-shadow-v1", ...pick(b13Dist) },
@@ -346,8 +354,16 @@ export class BoatCollector {
       ]);
       if (exacta.status === "rejected") throw exacta.reason;
       if (trifecta.status === "rejected") throw trifecta.reason;
-      const exhibition = before.status === "fulfilled"
-        ? { evidence: before.value.evidence, entries: parseExhibition(before.value), times: parseExhibitionTimes(before.value) }
+      const exhibition: BoatExhibition = before.status === "fulfilled"
+        ? (() => {
+            const details = parseBeforeInfoDetails(before.value);
+            return {
+              evidence: before.value.evidence,
+              entries: details.entries,
+              times: details.times,
+              ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
+            };
+          })()
         : { evidence: null, entries: [] };
       const now = new Date();
       if (!exhibition.entries.length && now.getTime() < row.cutoff - 50_000)
@@ -396,10 +412,12 @@ export class BoatCollector {
       ]);
       if (resultPage.status === "rejected") throw resultPage.reason;
       if (beforePage.status === "fulfilled" && beforePage.value) {
+        const details = parseBeforeInfoDetails(beforePage.value);
         race.exhibition = {
           evidence: beforePage.value.evidence,
-          entries: parseExhibition(beforePage.value),
-          times: parseExhibitionTimes(beforePage.value),
+          entries: details.entries,
+          times: details.times,
+          ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
         };
       }
       const result = parseResult(resultPage.value);
@@ -641,12 +659,14 @@ export class BoatCollector {
           ? race.freeze.entries.filter((entry) => entry.exhibitionF === true).map((entry) => entry.boat)
           : race.exhibition?.entries.filter((entry) => entry.flying === true).map((entry) => entry.boat);
         const research = reconstructB11(race).evaluation;
+        const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
         return {
           research: {
             sigma: research.features.sigma, mean: research.features.mean, sigmaClass: research.sigmaClass,
             missingBoats: research.features.missingBoats, b11: research.b11.status === "bet" ? research.b11.tickets : research.b11.status,
             courseGate: research.courseGate,
           },
+          exhibitionTendency,
           id: race.id, venue: race.venue, venueName: race.venueName, number: race.number,
           cutoff: race.freeze?.cutoff ?? race.cutoff, issue: race.issue ?? null,
           state: race.result?.status === "void" ? "void" : race.freeze ?
@@ -666,11 +686,16 @@ export class BoatCollector {
       const race = JSON.parse(row.body) as BoatRecord;
       const stored = this.sql.exec<{ body: string }>("SELECT body FROM boat_research WHERE race_id = ?", id).toArray()[0];
       const frozenResearch = stored ? JSON.parse(stored.body) as B11ResearchRecord : null;
+      const storedShadow = this.sql.exec<{ body: string }>("SELECT body FROM boat_shadow_predictions WHERE race_id = ?", id).toArray()[0];
+      const shadowPrediction = storedShadow ? JSON.parse(storedShadow.body) as ShadowPredictionRecord : null;
+      const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
       const revisions = this.sql.exec<{ body: string }>("SELECT body FROM boat_result_revisions WHERE id = ? ORDER BY fetched_at", id);
       return json({
         race, funded: this.sql.exec("SELECT 1 FROM boat_auto_bets WHERE race_id = ?", id).toArray().length > 0,
         settlements: { adjusted: settleBoatRace(race, "adjusted"), control: settleBoatRace(race, "control") },
         research: (frozenResearch ?? reconstructB11(race)),
+        exhibitionTendency,
+        ...(shadowPrediction ? { shadowPrediction } : {}),
         revisions: Array.from(revisions, (item) => JSON.parse(item.body)),
       });
     }

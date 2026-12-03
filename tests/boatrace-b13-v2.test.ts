@@ -2,13 +2,16 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoatRecord, Grade } from "../packages/shared/src/boatrace";
 import {
+  analyzeExhibitionTendency,
   B13V2_CONFIG,
   B13V2_FEATURE_NAMES,
+  B13V3EX_FEATURE_NAMES,
   buildBoatFeatureMatrix,
   evaluateB13V2,
   extractB13V2Features,
   fitB13V2,
   fitB13V2NoEx,
+  fitB13V3Ex,
   predictB13V2,
   scoreDistribution,
   VIRTUAL_BANKROLL_INITIAL_YEN,
@@ -26,6 +29,7 @@ function makeRace(
     exTimes?: number[];
     exSts?: string[];
     exFs?: boolean[];
+    exTilts?: number[];
     withEx?: boolean;
   } = {},
 ): BoatRecord {
@@ -36,6 +40,7 @@ function makeRace(
   const exTimes = opts.exTimes ?? [6.70, 6.72, 6.75, 6.78, 6.77, 6.76];
   const exSts = opts.exSts ?? [".08", ".10", ".12", ".14", ".11", ".09"];
   const exFs = opts.exFs ?? [false, false, false, false, false, false];
+  const exTilts = opts.exTilts;
   return {
     id,
     date,
@@ -55,6 +60,7 @@ function makeRace(
             flying: exFs[i],
           })),
           times: Object.fromEntries([1, 2, 3, 4, 5, 6].map((b, i) => [b, exTimes[i]])),
+          ...(exTilts ? { tilts: Object.fromEntries([1, 2, 3, 4, 5, 6].map((b, i) => [b, exTilts[i]])) } : {}),
         }
       : undefined,
     result: {
@@ -247,14 +253,67 @@ describe("B13v2 contextual Plackett-Luce shadow", () => {
       const frozen = db.prepare("SELECT race_id, body FROM boat_shadow_predictions ORDER BY race_id").all() as { race_id: string; body: string }[];
       expect(frozen).toHaveLength(2);
       expect(JSON.parse(frozen[0].body)).toMatchObject({ mainModel: "B13v2Pre", hasPreCutoffExhibition: true, preUsedNoEx: false });
+      expect(JSON.parse(frozen[0].body).predictions.B13v3Ex.tickets).toHaveLength(2);
       expect(JSON.parse(frozen[1].body)).toMatchObject({ mainModel: "B13v2Pre", hasPreCutoffExhibition: true, preUsedNoEx: false });
 
       const shadowRes = await (await collector.route(new Request(`https://example.test/api/boatrace/shadow?from=${d1}`))).json() as {
         mainModel: string; frozenCount: number; frozenPreExhibitionCount: number;
       };
       expect(shadowRes).toMatchObject({ mainModel: "B13v2Pre", frozenCount: 2, frozenPreExhibitionCount: 2 });
+
+      const listRes = await (await collector.route(new Request(`https://example.test/api/boatrace/races?date=${d2}`))).json() as {
+        races: { id: string; exhibitionTendency?: { scenario: string } }[];
+      };
+      expect(listRes.races[0].exhibitionTendency?.scenario).toBeDefined();
     } finally {
       db.close();
     }
+  });
+
+  it("fits B13v3Ex with exhibition course/time-rank/tilt features and analyzes exhibition tendencies", () => {
+    const domRace = makeRace("v3-dom", "2026-11-23", [1, 2, 3], {
+      exTimes: [6.68, 6.72, 6.75, 6.78, 6.77, 6.76],
+      exSts: [".04", ".10", ".12", ".14", ".11", ".09"],
+      exTilts: [-0.5, -0.5, 0, 0, 0, -0.5],
+    });
+    const weakRace = makeRace("v3-weak", "2026-11-23", [2, 4, 3], {
+      exTimes: [6.85, 6.72, 6.74, 6.69, 6.77, 6.80],
+      exSts: [".22", ".08", ".10", "F.03", ".11", ".12"],
+      exFs: [false, false, false, true, false, false],
+      exTilts: [-0.5, 0, 0, 0.5, 0, -0.5],
+    });
+    const outerRace = makeRace("v3-outer", "2026-11-23", [4, 1, 5], {
+      exTimes: [6.76, 6.75, 6.74, 6.66, 6.72, 6.78],
+      exSts: [".10", ".11", ".12", ".07", ".09", ".13"],
+      exTilts: [-0.5, -0.5, 0, 0.5, 0, -0.5],
+    });
+    const courseChangeRace = makeRace("v3-cc", "2026-11-23", [3, 1, 2], {
+      exCourse: [1, 3, 2, 4, 5, 6],
+    });
+
+    const fDom = extractB13V2Features(domRace);
+    const fWeak = extractB13V2Features(weakRace);
+    const fOuter = extractB13V2Features(outerRace);
+    const fCc = extractB13V2Features(courseChangeRace);
+
+    expect(fDom.timeRanks?.[0]).toBe(1);
+    expect(fOuter.exhibitionTilts?.[3]).toBe(0.5);
+
+    expect(analyzeExhibitionTendency(fDom).scenario).toBe("in_dominant");
+    expect(analyzeExhibitionTendency(fWeak).scenario).toBe("in_vulnerable");
+    expect(analyzeExhibitionTendency(fOuter).scenario).toBe("outer_attack");
+    expect(analyzeExhibitionTendency(fCc).scenario).toBe("course_change");
+    expect(analyzeExhibitionTendency(extractB13V2Features(makeRace("v3-noex", "2026-11-23", [1, 2, 3], { withEx: false }))).scenario).toBe("unavailable");
+
+    const modelV3 = fitB13V3Ex([
+      { features: fDom, order: [1, 2, 3] },
+      { features: fWeak, order: [2, 4, 3] },
+      { features: fOuter, order: [4, 1, 5] },
+    ])!;
+    expect(modelV3.kind).toBe("v3ex");
+    expect(modelV3.weights).toHaveLength(B13V3EX_FEATURE_NAMES.length);
+    const pred = predictB13V2(modelV3, fDom);
+    expect(pred.distribution).toHaveLength(120);
+    expect(pred.distribution.reduce((a, x) => a + x.probability, 0)).toBeCloseTo(1, 12);
   });
 });

@@ -5,6 +5,7 @@ import {
 import {
   SIGMA_CLASS_LABEL, type B11Summary, type B11ResearchRecord, type CourseGateEvaluation, type SigmaClass,
 } from "../../../packages/shared/src/boatrace-b11";
+import { type ExhibitionTendency } from "../../../packages/shared/src/boatrace-b13-v2";
 import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
@@ -66,6 +67,7 @@ function ResearchLine({ research }: { research: ResearchBrief }) {
 
 interface RaceSummary {
   research?: ResearchBrief;
+  exhibitionTendency?: ExhibitionTendency;
   id: string;
   venueName: string;
   number: number;
@@ -79,6 +81,15 @@ interface RaceSummary {
 }
 type RaceDetail = {
   research?: B11ResearchRecord;
+  exhibitionTendency?: ExhibitionTendency;
+  shadowPrediction?: {
+    frozenAt: string;
+    hasPreCutoffExhibition: boolean;
+    predictions: {
+      B13v2Pre?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+      B13v3Ex?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+    };
+  };
   race: BoatRecord;
   funded: boolean;
   settlements: Record<Lane, ReturnType<typeof settleBoatRace>>;
@@ -137,6 +148,12 @@ function RaceCard({ race }: { race: RaceSummary }) {
         <span className="boat-state" data-state={race.state}>{state}</span>
       </div>
       {race.research && <ResearchLine research={race.research} />}
+      {race.exhibitionTendency && race.exhibitionTendency.scenario !== "unavailable" && (
+        <p className="boat-muted">
+          展示傾向：<strong>{race.exhibitionTendency.label}</strong>
+          {race.exhibitionTendency.highlights.length > 0 && `（${race.exhibitionTendency.highlights.slice(0, 2).join("・")}）`}
+        </p>
+      )}
       {race.tickets.length > 0 && <TicketList tickets={race.tickets} />}
       {(race.net !== null || race.top3?.length || race.exhibitionFlying?.length || race.issue) && (
         <p className="boat-muted">
@@ -176,25 +193,45 @@ function RacePage({ detail }: { detail: RaceDetail }) {
         <span>{entries.length}艇</span>
       </div>
       <div className="boat-table"><table>
-        <thead><tr><th>艇・選手</th><th>級別</th><th>補正後</th><th>展示<br />進入・ST・タイム</th><th>本番<br />進入・着</th></tr></thead>
+        <thead><tr><th>艇・選手</th><th>級別</th><th>補正後</th><th>展示<br />進入・ST・タイム・チルト</th><th>本番<br />進入・着</th></tr></thead>
         <tbody>{entries.map((entry) => {
           const frozen = freeze?.entries.find((item) => item.boat === entry.boat);
           const shown = race.exhibition?.entries.find((item) => item.boat === entry.boat);
           const exCourse = frozen?.exhibitionCourse ?? shown?.course ?? null;
           const exST = frozen?.exhibitionST ?? shown?.st ?? null;
           const exSeconds = frozen?.exhibitionSeconds ?? race.exhibition?.times?.[entry.boat] ?? null;
+          const exTilt = frozen?.exhibitionTilt ?? race.exhibition?.tilts?.[entry.boat] ?? null;
           const actual = result?.courses.find((item) => item.boat === entry.boat);
           const finish = result?.finishes.find((item) => item.boat === entry.boat);
           return <tr key={entry.boat}>
             <th scope="row"><span className="boat-entry-name"><BoatNo n={entry.boat} /><span>{entry.name || "未取得"}</span></span></th>
             <td>{entry.grade_original ?? "—"}</td><td>{frozen?.grade_adjusted ?? "—"}</td>
-            <td className="num">{exCourse ?? "—"} / {exST || "—"} / {exSeconds?.toFixed(2) ?? "—"}</td>
+            <td className="num">
+              {exCourse ?? "—"} / {exST || "—"} / {exSeconds?.toFixed(2) ?? "—"} / {exTilt !== null ? (exTilt > 0 ? `+${exTilt.toFixed(1)}` : exTilt.toFixed(1)) : "—"}
+            </td>
             <td className="num">{actual?.course ?? "—"} / {finish?.position ?? "—"}</td>
           </tr>;
         })}</tbody>
       </table></div>
       {freeze?.entries.some((entry) => entry.exhibitionF === null) && <p className="boat-muted boat-note">展示F未取得の艇は級別補正なし。</p>}
     </section>
+    {detail.exhibitionTendency && detail.exhibitionTendency.scenario !== "unavailable" && <section className="panel">
+      <div className="section-heading">
+        <h2>展示傾向・展開予想</h2>
+        <span>{detail.exhibitionTendency.label}</span>
+      </div>
+      <p>{detail.exhibitionTendency.summary}</p>
+      {detail.exhibitionTendency.highlights.length > 0 && (
+        <p className="boat-muted">注目シグナル：{detail.exhibitionTendency.highlights.join(" ／ ")}</p>
+      )}
+      {detail.shadowPrediction?.predictions.B13v3Ex && (
+        <p className="boat-muted">
+          B13v3Ex（展示傾向モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          {detail.shadowPrediction.predictions.B13v3Ex.top5.slice(0, 3)
+            .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+    </section>}
     {detail.research && <section className="panel">
       <div className="section-heading">
         <h2>級別ばらつき（研究用）</h2>
