@@ -28,10 +28,10 @@ for (const [id, s] of Object.entries(evalReport.models)) {
   );
 }
 
-console.log("\n=== DAILY BREAKDOWN (B13v2Pre [MAIN] vs B13v2 vs B13v2NoEx vs B13 vs FIXED123) ===");
+console.log("\n=== DAILY BREAKDOWN (B13v3Ex [MAIN] vs B13v2Pre vs B13v2 vs B13v2NoEx vs B13 vs FIXED123) ===");
 for (const d of evalReport.days) {
   console.log(`\n[${d.date}] train=${d.trainingCount}R`);
-  for (const id of ["B13v2Pre", "B13v2", "B13v2NoEx", "B13", "B01", "B02", "FIXED123", "B11"] as const) {
+  for (const id of ["B13v3Ex", "B13v2Pre", "B13v2", "B13v2NoEx", "B13", "B01", "B02", "FIXED123", "B11"] as const) {
     const s = d.models[id];
     console.log(
       `  ${id.padEnd(9)} | settled=${String(s.settled).padStart(3)} hits=${String(s.hits).padStart(2)} (${pct(s.hitRate).padStart(5)}) | ROI=${pct(s.roi).padStart(6)} | LL=${s.logLoss !== null ? s.logLoss.toFixed(4) : "—"} Brier=${s.brierScore !== null ? s.brierScore.toFixed(5) : "—"}`,

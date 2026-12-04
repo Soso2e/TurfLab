@@ -85,9 +85,12 @@ type RaceDetail = {
   shadowPrediction?: {
     frozenAt: string;
     hasPreCutoffExhibition: boolean;
+    selection?: { score: number; tier: "high" | "medium" | "low"; recommended: boolean; reasons: string[] };
     predictions: {
       B13v2Pre?: { tickets: string[]; top5: { combination: string; probability: number }[] };
       B13v3Ex?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+      B13v4?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+      B13Ens?: { tickets: string[]; top5: { combination: string; probability: number }[] };
     };
   };
   race: BoatRecord;
@@ -226,8 +229,23 @@ function RacePage({ detail }: { detail: RaceDetail }) {
       )}
       {detail.shadowPrediction?.predictions.B13v3Ex && (
         <p className="boat-muted">
-          B13v3Ex（展示傾向モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          B13v3Ex（メイン・展示傾向モデル・{jst(detail.shadowPrediction.frozenAt)}凍結）：
           {detail.shadowPrediction.predictions.B13v3Ex.top5.slice(0, 3)
+            .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+      {detail.shadowPrediction?.predictions.B13v4 && (
+        <p className="boat-muted">
+          B13v4（展開／2着強化・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          {detail.shadowPrediction.predictions.B13v4.top5.slice(0, 3)
+            .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+      {detail.shadowPrediction?.predictions.B13Ens && (
+        <p className="boat-muted">
+          B13Ens（アンサンブル・推奨{detail.shadowPrediction.selection?.recommended ? "購入" : "見送り"}
+          {detail.shadowPrediction.selection?.reasons.length ? `／${detail.shadowPrediction.selection.reasons.join("・")}` : ""}）：
+          {detail.shadowPrediction.predictions.B13Ens.top5.slice(0, 3)
             .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
         </p>
       )}

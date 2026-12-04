@@ -1,5 +1,6 @@
 // 研究専用（shadow only）: B13v2 — 特徴量付き Plackett–Luce モデル群。
-// - B13v2Pre (メイン昇格): 締切前展示あり時は展示特徴量モデル、欠損時は展示欠損専用モデル(B13v2NoEx)を使用。
+// - B13v3Ex (メイン昇格): 締切前展示あり時は展示傾向強化モデル(B13v3Ex)、欠損時は展示欠損専用モデル(B13v2NoEx)を使用。
+// - B13v2Pre (比較用維持): 旧締切前展示特徴量モデル（欠損時は B13v2NoEx）。
 // - B13v2: 全展示データ（事後含む）を使う再構成比較用モデル。
 // - B13v2NoEx: 展示欠損時の専用モデル（枠番・コース別級別・内3艇降順・1号艇能力差のみ）。
 // - 既存 B13 / B01 / B02 / FIXED123 も廃止せず同一レース・同一予算条件（仮想予算10万円、1R=200円）で並行比較。
@@ -297,7 +298,7 @@ function meanStd(values: number[], fallbackMean: number, fallbackStd: number) {
   return { mean, std: sd > 1e-9 ? sd : fallbackStd };
 }
 
-function computeNorm(items: readonly B13V2RaceFeatures[]): B13V2NormStats {
+export function computeNorm(items: readonly B13V2RaceFeatures[]): B13V2NormStats {
   const timeStds = items.map((x) => x.timeStd).filter((v): v is number => v !== null);
   const stStds = items.map((x) => x.stStd).filter((v): v is number => v !== null);
   const wakus = items.map((x) => x.exhibitionWakunari).filter((v): v is boolean => v !== null).map(Number);
@@ -570,32 +571,64 @@ function fitLinearPL(
     kind === "v3ex" ? B13V3EX_FEATURE_NAMES : kind === "full" ? B13V2_FEATURE_NAMES : B13V2_NOEX_FEATURE_NAMES;
   const builder =
     kind === "v3ex" ? buildV3ExFeatureMatrix : kind === "full" ? buildBoatFeatureMatrix : buildNoExFeatureMatrix;
-  const matrices = samples.map((s) => ({ x: builder(s.features, norm), order: s.order }));
   const dim = featureNames.length;
-  const w = new Array<number>(dim).fill(0);
-  const n = matrices.length;
+  const sparse = samples.map((s) => {
+    const mat = builder(s.features, norm);
+    const rows = mat.map((row) => {
+      const idx: number[] = [];
+      const val: number[] = [];
+      for (let k = 0; k < dim; k++) {
+        if (row[k] !== 0) {
+          idx.push(k);
+          val.push(row[k]);
+        }
+      }
+      return { idx, val };
+    });
+    return { rows, o0: s.order[0] - 1, o1: s.order[1] - 1, o2: s.order[2] - 1 };
+  });
+  const w = new Float64Array(dim);
+  const grad = new Float64Array(dim);
+  const scores = new Float64Array(6);
+  const exps = new Float64Array(6);
+  const alive = new Uint8Array(6);
+  const n = sparse.length;
 
   for (let it = 0; it < B13V2_CONFIG.iterations; it++) {
-    const grad = new Array<number>(dim).fill(0);
-    for (const { x, order } of matrices) {
-      const scores = x.map((row) => {
+    grad.fill(0);
+    for (let sIdx = 0; sIdx < n; sIdx++) {
+      const { rows, o0, o1, o2 } = sparse[sIdx];
+      for (let i = 0; i < 6; i++) {
+        const { idx, val } = rows[i];
         let sum = 0;
-        for (let k = 0; k < dim; k++) sum += w[k] * row[k];
-        return sum;
-      });
-      let remaining: number[] = [...BOATS];
-      for (const winner of order) {
-        const max = Math.max(...remaining.map((b) => scores[b - 1]));
-        const exps = remaining.map((b) => Math.exp(scores[b - 1] - max));
-        const sum = exps.reduce((a, b) => a + b, 0);
-        remaining.forEach((b, idx) => {
-          const coef = Number(b === winner) - exps[idx] / sum;
-          const row = x[b - 1];
-          for (let k = 0; k < dim; k++) {
-            if (row[k] !== 0) grad[k] += coef * row[k];
+        for (let j = 0; j < idx.length; j++) sum += w[idx[j]] * val[j];
+        scores[i] = sum;
+        alive[i] = 1;
+      }
+      for (let stage = 0; stage < 3; stage++) {
+        const winnerIdx = stage === 0 ? o0 : stage === 1 ? o1 : o2;
+        let max = -Infinity;
+        for (let i = 0; i < 6; i++) {
+          if (alive[i] && scores[i] > max) max = scores[i];
+        }
+        let sumExp = 0;
+        for (let i = 0; i < 6; i++) {
+          if (alive[i]) {
+            const e = Math.exp(scores[i] - max);
+            exps[i] = e;
+            sumExp += e;
           }
-        });
-        remaining = remaining.filter((b) => b !== winner);
+        }
+        const invSum = 1 / sumExp;
+        for (let i = 0; i < 6; i++) {
+          if (!alive[i]) continue;
+          const coef = (i === winnerIdx ? 1 : 0) - exps[i] * invSum;
+          const { idx, val } = rows[i];
+          for (let j = 0; j < idx.length; j++) {
+            grad[idx[j]] += coef * val[j];
+          }
+        }
+        alive[winnerIdx] = 0;
       }
     }
     for (let k = 0; k < dim; k++) {
@@ -604,11 +637,12 @@ function fitLinearPL(
     }
   }
 
-  const namedWeights = Object.fromEntries(featureNames.map((name, i) => [name, w[i]]));
+  const wArr = Array.from(w);
+  const namedWeights = Object.fromEntries(featureNames.map((name, i) => [name, wArr[i]]));
   return {
     version: kind === "v3ex" ? B13V3EX_VERSION : B13V2_VERSION,
     kind,
-    weights: w,
+    weights: wArr,
     norm,
     trainingCount: n,
     namedWeights,
@@ -730,7 +764,8 @@ function fixedTicketsAndDist(model: "B01" | "B02" | "FIXED123") {
 
 /**
  * JST日付単位 expanding window による全モデル同一レース・同一予算条件（1R=200円、仮想予算10万円）比較。
- * - B13v2Pre (メイン): 締切前展示あり時は展示特徴量モデル、欠損時は B13v2NoEx を使用
+ * - B13v3Ex (メイン): 締切前展示あり時は展示傾向強化モデル、欠損時は B13v2NoEx を使用
+ * - B13v2Pre (比較用): 旧展示特徴量モデル（締切前展示あり時）、欠損時は B13v2NoEx を使用
  * - B13v2: 全展示データ利用（再構成比較）
  * - B13v2NoEx: 展示欠損専用モデル（全レースに適用）
  * - B13 / B01 / B02 / FIXED123(200円相当) / B11
@@ -809,7 +844,7 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
       const fPre = extractB13V2Features(race, { preCutoffExhibitionOnly: true });
 
       const predFull = status === "eligible" && modelFull ? predictB13V2(modelFull, fFull) : null;
-      // B13v2Pre (メイン): 締切前展示が揃っていれば modelPre、欠損なら専用モデル modelNoEx を使用
+      // B13v3Ex (メイン) / B13v2Pre (比較用): 締切前展示が揃っていればそれぞれの展示モデル、欠損なら専用モデル modelNoEx を使用
       const preUsedNoEx = status === "eligible" && !fPre.hasCompleteExhibition;
       const predPre =
         status === "eligible"
@@ -901,7 +936,7 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
         preUsedNoEx,
         actual,
         tickets,
-        topProbs: predPre ? predPre.distribution.slice(0, 5) : null,
+        topProbs: predV3Ex ? predV3Ex.distribution.slice(0, 5) : null,
       };
     });
 
@@ -931,7 +966,7 @@ export function evaluateB13V2(races: readonly BoatRecord[], options: { from?: st
   return {
     schemaVersion: B13V2_VERSION,
     kind: "reconstructed-shadow" as const,
-    mainModel: "B13v2Pre" as const,
+    mainModel: "B13v3Ex" as const,
     virtualBankrollInitialYen: VIRTUAL_BANKROLL_INITIAL_YEN,
     config: B13V2_CONFIG,
     featureNames: B13V2_FEATURE_NAMES,

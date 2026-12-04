@@ -8,6 +8,7 @@ import {
   extractB13V2Features,
   fitB13V2,
   fitB13V2NoEx,
+  fitB13V3Ex,
   predictB13V2,
   scoreDistribution,
   VIRTUAL_BANKROLL_INITIAL_YEN,
@@ -1046,7 +1047,7 @@ export function toBoatRecordForComparison(
   };
 }
 
-export type ComparisonModelId = "B01" | "B02" | "B13" | "B13v2Pre" | "B13v2NoEx" | "FIXED123";
+export type ComparisonModelId = "B01" | "B02" | "B13" | "B13v3Ex" | "B13v2Pre" | "B13v2NoEx" | "FIXED123";
 
 export interface ModelComparisonResult {
   mode: "strict-archive" | "full-backfill-reconstructed";
@@ -1063,7 +1064,7 @@ export interface ModelComparisonResult {
   >;
 }
 
-/** B01, B02, B13, B13v2Pre, B13v2NoEx, FIXED123 を同一レース・同一仮想予算（1R=200円）で比較する。 */
+/** B01, B02, B13, B13v3Ex, B13v2Pre, B13v2NoEx, FIXED123 を同一レース・同一仮想予算（1R=200円）で比較する。 */
 export function compareModelsSameRaces(
   races: readonly B01RaceInput[],
   options: {
@@ -1079,7 +1080,7 @@ export function compareModelsSameRaces(
 
   const dates = [...new Set(records.map((r) => r.date))];
   const evalFrom = options.evalFromDate ?? "0000-00-00";
-  const modelIds: ComparisonModelId[] = ["B01", "B02", "B13", "B13v2Pre", "B13v2NoEx", "FIXED123"];
+  const modelIds: ComparisonModelId[] = ["B01", "B02", "B13", "B13v3Ex", "B13v2Pre", "B13v2NoEx", "FIXED123"];
 
   const rowsByModel = Object.fromEntries(modelIds.map((id) => [id, [] as SimpleBetRow[]])) as Record<ComparisonModelId, SimpleBetRow[]>;
   const probStats = Object.fromEntries(
@@ -1110,6 +1111,12 @@ export function compareModelsSameRaces(
         order,
       })),
     );
+    const modelV3Ex = fitB13V3Ex(
+      trainingRaw.map(({ race, order }) => ({
+        features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }),
+        order,
+      })),
+    );
     const modelNoEx = fitB13V2NoEx(
       trainingRaw.map(({ race, order }) => ({
         features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }),
@@ -1118,7 +1125,7 @@ export function compareModelsSameRaces(
     );
     const b13Weights = fitB13(trainingRaw.map((t) => t.order));
     const b13Dist = b13Weights ? b13Distribution(b13Weights) : null;
-    if (!modelPre || !modelNoEx || !b13Dist) continue;
+    if (!modelPre || !modelV3Ex || !modelNoEx || !b13Dist) continue;
 
     evalDates.push(date);
     const targets = records.filter((r) => r.date === date);
@@ -1129,6 +1136,7 @@ export function compareModelsSameRaces(
 
       eligibleRaces++;
       const fPre = extractB13V2Features(race, { preCutoffExhibitionOnly: true });
+      const predV3Ex = fPre.hasCompleteExhibition ? predictB13V2(modelV3Ex, fPre) : predictB13V2(modelNoEx, fPre);
       const predPre = fPre.hasCompleteExhibition ? predictB13V2(modelPre, fPre) : predictB13V2(modelNoEx, fPre);
       const predNoEx = predictB13V2(modelNoEx, fPre);
 
@@ -1136,6 +1144,7 @@ export function compareModelsSameRaces(
         B01: [...B01_TICKETS],
         B02: [...B02_TICKETS],
         B13: b13Dist.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
+        B13v3Ex: predV3Ex.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
         B13v2Pre: predPre.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
         B13v2NoEx: predNoEx.distribution.slice(0, B13V2_CONFIG.ticketCount).map((p) => p.combination),
         FIXED123: ["1-2-3"],
@@ -1192,23 +1201,25 @@ export function compareModelsSameRaces(
           const dist =
             id === "B13"
               ? b13Dist
-              : id === "B13v2Pre"
-                ? predPre.distribution
-                : id === "B13v2NoEx"
-                  ? predNoEx.distribution
-                  : id === "B01"
-                    ? [
-                        { combination: "1-2-3", probability: 0.5 },
-                        { combination: "1-3-2", probability: 0.5 },
-                      ]
-                    : id === "B02"
+              : id === "B13v3Ex"
+                ? predV3Ex.distribution
+                : id === "B13v2Pre"
+                  ? predPre.distribution
+                  : id === "B13v2NoEx"
+                    ? predNoEx.distribution
+                    : id === "B01"
                       ? [
                           { combination: "1-2-3", probability: 0.5 },
-                          { combination: "1-2-4", probability: 0.5 },
+                          { combination: "1-3-2", probability: 0.5 },
                         ]
-                      : [{ combination: "1-2-3", probability: 1 }];
+                      : id === "B02"
+                        ? [
+                            { combination: "1-2-3", probability: 0.5 },
+                            { combination: "1-2-4", probability: 0.5 },
+                          ]
+                        : [{ combination: "1-2-3", probability: 1 }];
           const sc = scoreDistribution(dist, actual);
-          if ((id === "B13" || id === "B13v2Pre" || id === "B13v2NoEx") && sc.logLoss !== null) {
+          if ((id === "B13" || id === "B13v3Ex" || id === "B13v2Pre" || id === "B13v2NoEx") && sc.logLoss !== null) {
             probStats[id].llSum += sc.logLoss;
             probStats[id].llCount++;
           }

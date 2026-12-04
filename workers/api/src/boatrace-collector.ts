@@ -13,6 +13,11 @@ import {
   VIRTUAL_BANKROLL_INITIAL_YEN, type B13V2FittedModel, type B13V2RaceFeatures,
 } from "../../../packages/shared/src/boatrace-b13-v2";
 import {
+  B13ENS_VERSION, B13V4_VERSION, computeRacePredictability, ensembleDistributions,
+  fitB13V4, pickHeadFixedTop2, predictB13V4,
+  type B13V4FittedModel, type RacePredictabilityAssessment,
+} from "../../../packages/shared/src/boatrace-b13-v4";
+import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
   parseProgram, parseResult, parseVenues,
 } from "./boatrace-official";
@@ -46,15 +51,18 @@ export interface ShadowPredictionRecord {
   date: string;
   cutoff: string;
   frozenAt: string;
-  mainModel: "B13v2Pre";
+  mainModel: "B13v3Ex" | "B13v2Pre";
   virtualBudgetYen: typeof VIRTUAL_BANKROLL_INITIAL_YEN;
   hasPreCutoffExhibition: boolean;
   preUsedNoEx: boolean;
   inputs: B13V2RaceFeatures;
   trainingCount: number;
+  selection?: RacePredictabilityAssessment;
   predictions: {
     B13v2Pre: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v3Ex?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
+    B13v4?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
+    B13Ens?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2NoEx: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -69,6 +77,7 @@ interface CachedDayModels {
   trainingCount: number;
   modelPre: B13V2FittedModel | null;
   modelV3Ex?: B13V2FittedModel | null;
+  modelV4?: B13V4FittedModel | null;
   modelFull: B13V2FittedModel | null;
   modelNoEx: B13V2FittedModel | null;
   b13Weights: number[] | null;
@@ -130,7 +139,7 @@ export class BoatCollector {
       race_id TEXT PRIMARY KEY, date TEXT NOT NULL, frozen_at TEXT NOT NULL, body TEXT NOT NULL
     )`);
     this.sql.exec("CREATE INDEX IF NOT EXISTS boat_research_day ON boat_research(date)");
-    // 仮想運用モデル群（B13v2Pre メイン＋並行モデル）の予測凍結テーブル。データリーク防止用。
+    // 仮想運用モデル群（B13v3Ex メイン＋旧B13v2Pre等の並行比較モデル）の予測凍結テーブル。データリーク防止用。
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_shadow_predictions (
       race_id TEXT PRIMARY KEY, date TEXT NOT NULL, frozen_at TEXT NOT NULL, body TEXT NOT NULL
     )`);
@@ -142,7 +151,10 @@ export class BoatCollector {
 
   private getOrFitDayModels(date: string): CachedDayModels {
     const cached = this.sql.exec<{ body: string }>("SELECT body FROM boat_shadow_models WHERE date = ?", date).toArray()[0];
-    if (cached) return JSON.parse(cached.body) as CachedDayModels;
+    if (cached) {
+      const parsed = JSON.parse(cached.body) as CachedDayModels;
+      if (parsed.modelV4 !== undefined) return parsed;
+    }
     const asOfMs = Date.parse(`${date}T00:00:00+09:00`);
     const rows = this.sql.exec<{ body: string }>(
       "SELECT body FROM boat_races WHERE date < ? ORDER BY date, id",
@@ -165,6 +177,9 @@ export class BoatCollector {
     const modelV3Ex = fitB13V3Ex(
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
     );
+    const modelV4 = fitB13V4(
+      trainingRaw.map(({ race, order }) => ({ race, features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
+    );
     const modelFull = fitB13V2(
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: false }), order })),
     );
@@ -172,12 +187,12 @@ export class BoatCollector {
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
     );
     const b13Weights = fitB13(trainingRaw.map((t) => t.order));
-    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelV3Ex, modelFull, modelNoEx, b13Weights };
+    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelV3Ex, modelV4, modelFull, modelNoEx, b13Weights };
     this.sql.exec("INSERT OR REPLACE INTO boat_shadow_models (date, body) VALUES (?, ?)", date, JSON.stringify(built));
     return built;
   }
 
-  /** 発走前（now < cutoff）に B13v2Pre メインおよび並行モデルの入力・出力・バージョンを凍結する。 */
+  /** 発走前（now < cutoff）に B13v3Ex メインおよび並行比較モデルの入力・出力・バージョンを凍結する。 */
   private freezeShadowPredictions(race: BoatRecord, now: Date) {
     const cutoffIso = race.freeze?.cutoff ?? race.cutoff;
     if (!cutoffIso) return;
@@ -203,6 +218,14 @@ export class BoatCollector {
     const preUsedNoEx = !fPre.hasCompleteExhibition;
     const predPre = fPre.hasCompleteExhibition ? predictB13V2(models.modelPre, fPre) : predNoEx;
     const predV3Ex = fPre.hasCompleteExhibition && models.modelV3Ex ? predictB13V2(models.modelV3Ex, fPre) : predNoEx;
+    const predV4 = models.modelV4 ? predictB13V4(models.modelV4, race, fPre) : predNoEx;
+    const predEnsDist = ensembleDistributions(predV3Ex.distribution, predV4.distribution, 0.5);
+    const selection = computeRacePredictability(
+      race,
+      fPre,
+      predV4.distribution,
+      models.modelV4?.venueStats.venueB1Diff[race.venue] ?? 0,
+    );
     const b13Dist = b13Distribution(models.b13Weights);
 
     const pick = (dist: readonly { combination: string; probability: number }[]) => ({
@@ -216,15 +239,22 @@ export class BoatCollector {
       date: race.date,
       cutoff: cutoffIso,
       frozenAt: now.toISOString(),
-      mainModel: "B13v2Pre",
+      mainModel: "B13v3Ex",
       virtualBudgetYen: VIRTUAL_BANKROLL_INITIAL_YEN,
       hasPreCutoffExhibition: fPre.hasCompleteExhibition,
       preUsedNoEx,
       inputs: fPre,
       trainingCount: models.trainingCount,
+      selection,
       predictions: {
         B13v2Pre: { version: B13V2_VERSION, ...pick(predPre.distribution) },
         B13v3Ex: { version: B13V3EX_VERSION, ...pick(predV3Ex.distribution) },
+        B13v4: {
+          version: B13V4_VERSION,
+          tickets: pickHeadFixedTop2(predV4.distribution),
+          top5: predV4.distribution.slice(0, 5),
+        },
+        B13Ens: { version: B13ENS_VERSION, ...pick(predEnsDist) },
         B13v2: { version: B13V2_VERSION, ...pick(predFull.distribution) },
         B13v2NoEx: { version: B13V2_VERSION, ...pick(predNoEx.distribution) },
         B13: { version: "b13-lane-pl-shadow-v1", ...pick(b13Dist) },
