@@ -23,6 +23,7 @@
     "boatrace:research": "node scripts/run-tool.mjs tsx scripts/boatrace-research-cli.ts",
     "boatrace:benchmark": "node scripts/run-tool.mjs tsx scripts/boatrace-model-benchmark.ts",
     "boatrace:strategies": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-research.ts",
+    "boatrace:residual": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-residual.ts",
     "c2:status": "node scripts/run-tool.mjs tsx scripts/c2-status.ts",
     "predictions:local": "node scripts/run-tool.mjs tsx scripts/local-predictions.ts",
     "predictions:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Disable-LocalPredictions.ps1",
