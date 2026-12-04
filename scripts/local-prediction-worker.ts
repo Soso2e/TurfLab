@@ -70,17 +70,17 @@ const blockedShape = `{blocked:true, reason:理由, missing:[{horse_number:整�
 const BIAS_PREFIX = "[当日傾向] ";
 /** Automatic selection per JST day (race-flow-v2: deeper research on fewer races). */
 export const MAX_AUTO_RACES = 3;
-/** Automatic discovery is restricted strictly to Kochi (NAR) and Tokyo (JRA). */
+/** Automatic discovery is restricted strictly to Kochi/Sonoda (NAR) and Tokyo (JRA). */
 export const ALLOWED_AUTO_TRACKS = {
-  NAR: ["高知"],
+  NAR: ["高知", "園田"],
   JRA: ["東京"],
 } as const;
 
 export function isAllowedAutoTrack(trackRaw: unknown, jurisdictionRaw?: unknown): boolean {
   const track = normalizeTrackName(trackRaw);
   const jur = typeof jurisdictionRaw === "string" ? jurisdictionRaw.trim().toUpperCase() : "";
-  if (track === "高知") return jur === "" || jur === "NAR";
-  if (track === "東京") return jur === "" || jur === "JRA";
+  if ((ALLOWED_AUTO_TRACKS.NAR as readonly string[]).includes(track)) return jur === "" || jur === "NAR";
+  if ((ALLOWED_AUTO_TRACKS.JRA as readonly string[]).includes(track)) return jur === "" || jur === "JRA";
   return false;
 }
 
@@ -794,7 +794,7 @@ export class LocalPredictionWorker {
 本日JSTの日本競馬から今から60分以上後に発走する最大${targetUrl ? 1 : MAX_AUTO_RACES - today.length}Rを選ぶ。
 ${targetUrl
   ? "手動指定の公式出馬表1件だけを調べる。URL: " + targetUrl
-  : "対象競馬場は高知競馬（NAR）と東京競馬場（JRA）のみ。中央競馬（JRA）開催時は東京競馬場のみを対象とし（他の中央場は除外）、地方競馬（NAR）は高知競馬のみを対象とする（他の地方場は除外）。高知・東京のどちらも本日開催がない、または発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。予想対象レースより前の当日レース傾向を分析するため、可能なら4R以降（中盤〜終盤の重賞・特別・メイン付近）とデータ充足を優先して選ぶ。注目度の資料がなければ人気順とは言わない。"}
+  : "対象競馬場は高知競馬・園田競馬（NAR）と東京競馬場（JRA）のみ。中央競馬（JRA）開催時は東京競馬場のみを対象とし（他の中央場は除外）、地方競馬（NAR）は高知競馬・園田競馬のみを対象とする（他の地方場は除外）。高知・園田・東京のいずれも本日開催がない、または発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。予想対象レースより前の当日レース傾向を分析するため、可能なら4R以降（中盤〜終盤の重賞・特別・メイン付近）とデータ充足を優先して選ぶ。注目度の資料がなければ人気順とは言わない。"}
 自動選定時は次の登録済みレースを除く。手動指定の場合は既登録の同一レースを再開してよい。${JSON.stringify(today.map((entry) => entry.race))}
 前回の欠測と改善仮説: ${JSON.stringify(feedback)}
 公式出馬表で発走・全頭を確認。結果・払戻を発見したレースは除外。オッズ・人気は採取しない。
