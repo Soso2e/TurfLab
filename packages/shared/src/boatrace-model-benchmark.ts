@@ -1,6 +1,7 @@
 // 競艇モデル群の時系列バックテスト・モデル別・期間別・着順別精度ベンチマーク共通基盤。
 // 新モデルはこのモジュールの BenchmarkModelSpec を実装して登録するだけで、同一条件で比較できる。
 import { BOATS, type BoatRecord, type BoatResult, type Grade } from "./boatrace";
+import { decideB11 } from "./boatrace-b11";
 import { b13Distribution, fitB13, topThree } from "./boatrace-b13";
 import {
   B13V2_CONFIG,
@@ -13,7 +14,14 @@ import {
   VIRTUAL_BANKROLL_INITIAL_YEN,
   type B13V2RaceFeatures,
 } from "./boatrace-b13-v2";
-import { fitB13V4, predictB13V4, type B13V4FittedModel } from "./boatrace-b13-v4";
+import {
+  computeRacePredictability,
+  ensembleDistributions,
+  fitB13V4,
+  pickHeadFixedTop2,
+  predictB13V4,
+  type B13V4FittedModel,
+} from "./boatrace-b13-v4";
 
 export interface RawBackfillRace {
   id: string;
@@ -190,6 +198,7 @@ export interface BenchmarkTrainingSample {
 export interface BenchmarkPrediction {
   distribution: readonly { combination: string; probability: number }[];
   tickets?: readonly string[];
+  skipped?: boolean;
 }
 
 export interface BenchmarkModelSpec {
@@ -202,6 +211,10 @@ export interface BenchmarkModelSpec {
 }
 
 export interface BenchmarkMetrics {
+  evaluated: number;
+  applied: number;
+  skipped: number;
+  betRate: number | null;
   settled: number;
   hits: number;
   hitRate: number | null;
@@ -257,6 +270,9 @@ export interface BenchmarkReport {
 }
 
 interface MutableMetrics {
+  evaluated: number;
+  applied: number;
+  skipped: number;
   settled: number;
   hits: number;
   top5Hits: number;
@@ -283,6 +299,9 @@ interface MutableMetrics {
 
 function makeMutableMetrics(): MutableMetrics {
   return {
+    evaluated: 0,
+    applied: 0,
+    skipped: 0,
     settled: 0,
     hits: 0,
     top5Hits: 0,
@@ -312,6 +331,10 @@ function finishMetrics(m: MutableMetrics): BenchmarkMetrics {
   const effectiveStake = m.stake - m.refund;
   const rc = m.rankCount;
   return {
+    evaluated: m.evaluated,
+    applied: m.applied,
+    skipped: m.skipped,
+    betRate: m.evaluated ? m.applied / m.evaluated : null,
     settled: m.settled,
     hits: m.hits,
     hitRate: m.settled ? m.hits / m.settled : null,
@@ -411,21 +434,76 @@ export function scoreRankAccuracy(
   };
 }
 
-/** 既存モデル群（メイン・旧モデル・ベースライン）の標準ベンチマーク定義を返す。 */
+/** 既存モデル群（メイン・仮想運用採用・旧モデル・B11・ベースライン）の標準ベンチマーク定義を返す。 */
 export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
   const noExCache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V2NoEx>>();
+  const v3Cache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V3Ex>>();
+  const v4Cache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V4>>();
   const getNoEx = (samples: readonly BenchmarkTrainingSample[]) => {
-    if (noExCache.has(samples)) return noExCache.get(samples)!;
-    const fitted = fitB13V2NoEx(samples);
-    noExCache.set(samples, fitted);
-    return fitted;
+    if (!noExCache.has(samples)) noExCache.set(samples, fitB13V2NoEx(samples));
+    return noExCache.get(samples)!;
+  };
+  const getV3 = (samples: readonly BenchmarkTrainingSample[]) => {
+    if (!v3Cache.has(samples)) v3Cache.set(samples, fitB13V3Ex(samples));
+    return v3Cache.get(samples)!;
+  };
+  const getV4 = (samples: readonly BenchmarkTrainingSample[]) => {
+    if (!v4Cache.has(samples)) v4Cache.set(samples, fitB13V4(samples));
+    return v4Cache.get(samples)!;
   };
   return [
     {
-      id: "B13v4",
-      label: "B13v4 (相互作用・展開・段階別PL / 仮想運用採用)",
+      id: "B13Ens",
+      label: "B13Ens (v3Ex+v4アンサンブル / 仮想運用採用)",
       role: "adopted",
-      fit: (samples) => fitB13V4(samples),
+      fit: (samples) => {
+        const v3 = getV3(samples);
+        const v4 = getV4(samples);
+        const noEx = getNoEx(samples);
+        return v3 && v4 && noEx ? { v3, v4, noEx } : null;
+      },
+      predict: (model, race, features) => {
+        const m = model as { v3: NonNullable<ReturnType<typeof fitB13V3Ex>>; v4: B13V4FittedModel; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
+        const d3 = features.hasCompleteExhibition ? predictB13V2(m.v3, features).distribution : predictB13V2(m.noEx, features).distribution;
+        const d4 = predictB13V4(m.v4, race, features).distribution;
+        const distribution = ensembleDistributions(d3, d4, 0.5);
+        return { distribution };
+      },
+    },
+    {
+      id: "B13Ens-Sel",
+      label: "B13Ens-Sel (予測しやすさ選別あり / 仮想運用採用)",
+      role: "adopted",
+      fit: (samples) => {
+        const v3 = getV3(samples);
+        const v4 = getV4(samples);
+        const noEx = getNoEx(samples);
+        return v3 && v4 && noEx ? { v3, v4, noEx } : null;
+      },
+      predict: (model, race, features) => {
+        const m = model as { v3: NonNullable<ReturnType<typeof fitB13V3Ex>>; v4: B13V4FittedModel; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
+        const d3 = features.hasCompleteExhibition ? predictB13V2(m.v3, features).distribution : predictB13V2(m.noEx, features).distribution;
+        const d4 = predictB13V4(m.v4, race, features).distribution;
+        const distribution = ensembleDistributions(d3, d4, 0.5);
+        const assessment = computeRacePredictability(race, features, d4, m.v4.venueStats.venueB1Diff[race.venue] ?? 0);
+        return { distribution, skipped: !assessment.recommended };
+      },
+    },
+    {
+      id: "B13v4-Head",
+      label: "B13v4-Head (v4 + 1着最有力固定Top2 / 仮想運用採用)",
+      role: "adopted",
+      fit: (samples) => getV4(samples),
+      predict: (model, race, features) => {
+        const pred = predictB13V4(model as B13V4FittedModel, race, features);
+        return { distribution: pred.distribution, tickets: pickHeadFixedTop2(pred.distribution) };
+      },
+    },
+    {
+      id: "B13v4",
+      label: "B13v4 (相互作用・展開・段階別PL / 確率分布基準)",
+      role: "candidate",
+      fit: (samples) => getV4(samples),
       predict: (model, race, features) => predictB13V4(model as B13V4FittedModel, race, features),
     },
     {
@@ -433,7 +511,7 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
       label: "B13v3Ex (展示傾向・メイン)",
       role: "main",
       fit: (samples) => {
-        const v3 = fitB13V3Ex(samples);
+        const v3 = getV3(samples);
         const noEx = getNoEx(samples);
         return v3 && noEx ? { v3, noEx } : null;
       },
@@ -465,10 +543,24 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
     },
     {
       id: "B13",
-      label: "B13 (枠番PL)",
+      label: "B13 (既存v1・枠番PL)",
       role: "baseline",
       fit: (samples) => fitB13(samples.map((s) => s.order)),
       predict: (model) => ({ distribution: b13Distribution(model as number[]) }),
+    },
+    {
+      id: "B11",
+      label: "B11 (級別σ選別・見送りあり)",
+      role: "baseline",
+      fit: () => true,
+      predict: (_model, race) => {
+        const d = decideB11(BOATS.map((b) => race.entries.find((e) => e.boat === b)?.grade_original ?? null));
+        if (d.status !== "bet") return { distribution: [], skipped: true };
+        return {
+          tickets: d.tickets,
+          distribution: d.tickets.map((combination) => ({ combination, probability: 1 / d.tickets.length })),
+        };
+      },
     },
     {
       id: "B01",
@@ -517,42 +609,49 @@ function recordRaceToMetrics(
   tickets: readonly string[],
   stakePerTicket: number,
   isProbabilistic: boolean,
+  skipped = false,
 ) {
   const res = race.result;
   if (!res) return;
   if (res.status === "official" && !Object.keys(res.payouts).length && !res.special) return;
 
-  let stake = 0;
-  let payout = 0;
-  let refund = 0;
-  let hit = false;
-  for (const t of tickets) {
-    stake += stakePerTicket;
-    const refunded = res.status === "void" || t.split("-").some((b) => res.refundBoats.includes(Number(b)));
-    if (refunded) {
-      refund += stakePerTicket;
-    } else {
-      const p100 = (res.payouts[t] ?? 0) + (res.special && !res.special.winning.includes(t) ? res.special.per100 : 0);
-      const paid = (p100 * stakePerTicket) / 100;
-      payout += paid;
-      if (p100 > 0) hit = true;
+  m.evaluated++;
+  if (skipped) {
+    m.skipped++;
+  } else {
+    m.applied++;
+    let stake = 0;
+    let payout = 0;
+    let refund = 0;
+    let hit = false;
+    for (const t of tickets) {
+      stake += stakePerTicket;
+      const refunded = res.status === "void" || t.split("-").some((b) => res.refundBoats.includes(Number(b)));
+      if (refunded) {
+        refund += stakePerTicket;
+      } else {
+        const p100 = (res.payouts[t] ?? 0) + (res.special && !res.special.winning.includes(t) ? res.special.per100 : 0);
+        const paid = (p100 * stakePerTicket) / 100;
+        payout += paid;
+        if (p100 > 0) hit = true;
+      }
     }
+    const fullRefund = refund === stake && stake > 0;
+    if (!fullRefund) {
+      m.settled++;
+      m.hits += Number(hit);
+    }
+    m.stake += stake;
+    m.payout += payout;
+    m.refund += refund;
+    m.balance += payout + refund - stake;
+    if (m.balance > m.peakBalance) m.peakBalance = m.balance;
+    const dd = m.peakBalance - m.balance;
+    if (dd > m.maxDrawdown) m.maxDrawdown = dd;
   }
-  const fullRefund = refund === stake && stake > 0;
-  if (!fullRefund) {
-    m.settled++;
-    m.hits += Number(hit);
-  }
-  m.stake += stake;
-  m.payout += payout;
-  m.refund += refund;
-  m.balance += payout + refund - stake;
-  if (m.balance > m.peakBalance) m.peakBalance = m.balance;
-  const dd = m.peakBalance - m.balance;
-  if (dd > m.maxDrawdown) m.maxDrawdown = dd;
 
   const order = topThree(race);
-  if (order) {
+  if (order && !skipped && dist.length > 0) {
     const actualStr = order.join("-");
     const sc = scoreDistribution(dist, actualStr);
     if (isProbabilistic && sc.logLoss !== null) {
@@ -645,7 +744,7 @@ export function runModelBenchmark(
 
       const feat = getFeat(race);
       // 全モデルが予測可能なレースのみ同一条件で評価
-      const preds = new Map<string, { dist: readonly { combination: string; probability: number }[]; tickets: readonly string[] }>();
+      const preds = new Map<string, { dist: readonly { combination: string; probability: number }[]; tickets: readonly string[]; skipped: boolean }>();
       let allReady = true;
       for (const spec of models) {
         const m = fitted.get(spec.id);
@@ -658,8 +757,9 @@ export function runModelBenchmark(
           allReady = false;
           break;
         }
-        const tickets = pred.tickets ?? pred.distribution.slice(0, B13V2_CONFIG.ticketCount).map((d) => d.combination);
-        preds.set(spec.id, { dist: pred.distribution, tickets });
+        const skipped = Boolean(pred.skipped);
+        const tickets = skipped ? [] : (pred.tickets ?? pred.distribution.slice(0, B13V2_CONFIG.ticketCount).map((d) => d.combination));
+        preds.set(spec.id, { dist: pred.distribution, tickets, skipped });
       }
       if (!allReady) continue;
 
@@ -673,11 +773,11 @@ export function runModelBenchmark(
         const p = preds.get(spec.id)!;
         const unit = spec.stakePerTicket ?? B13V2_CONFIG.stakePerTicket;
         const isProb = spec.role !== "baseline" || spec.id === "B13";
-        recordRaceToMetrics(dayStats[spec.id], race, p.dist, p.tickets, unit, isProb);
-        recordRaceToMetrics(overallStats[spec.id], race, p.dist, p.tickets, unit, isProb);
+        recordRaceToMetrics(dayStats[spec.id], race, p.dist, p.tickets, unit, isProb, p.skipped);
+        recordRaceToMetrics(overallStats[spec.id], race, p.dist, p.tickets, unit, isProb, p.skipped);
         for (const ps of periodStats) {
           if (date >= ps.spec.from && date <= ps.spec.to) {
-            recordRaceToMetrics(ps.stats[spec.id], race, p.dist, p.tickets, unit, isProb);
+            recordRaceToMetrics(ps.stats[spec.id], race, p.dist, p.tickets, unit, isProb, p.skipped);
           }
         }
       }
@@ -736,28 +836,28 @@ export function formatBenchmarkMarkdown(report: BenchmarkReport, models: readonl
   const yen = (v: number) => `${v >= 0 ? "+" : ""}${v.toLocaleString("en-US")}円`;
 
   const lines: string[] = [];
-  lines.push(`### 1. モデル別 総合・確率精度・着順別精度（${report.evalFrom} 〜 ${report.evalTo}、${report.evaluatedRaces}レース、1R=200円同一条件）`);
+  lines.push(`### 1. モデル別 総合・確率精度・着順別精度（${report.evalFrom} 〜 ${report.evalTo}、評価母数 ${report.evaluatedRaces}レース、1R=200円同一条件・初期仮想予算 ${VIRTUAL_BANKROLL_INITIAL_YEN.toLocaleString("en-US")}円）`);
   lines.push("");
-  lines.push("| モデル | 的中率 (的中/対象) | 回収率 (ROI) | 収支 | 最大DD | 3連単LL | Brier | Top5率 | 1着的中 / LL | 2着条件的中 / LL | 3着条件的中 / LL |");
-  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+  lines.push("| モデル | 購入/評価 (購入率) | 的中率 (的中/精算) | 回収率 (ROI) | 収支 | 仮想残高 | 最大DD | 3連単LL | Brier | Top5率 | 1着的中 / LL | 2着条件的中 / LL | 3着条件的中 / LL |");
+  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const spec of models) {
     const m = report.overall[spec.id];
     lines.push(
-      `| **${spec.id}** | ${pct(m.hitRate)} (${m.hits}/${m.settled}) | ${pct(m.roi, 1)} | ${yen(m.net)} | ${m.maxDrawdown.toLocaleString("en-US")}円 | ${num(m.logLoss, 4)} | ${num(m.brierScore, 5)} | ${pct(m.top5HitRate, 1)} | ${pct(m.firstHitRate, 1)} / ${num(m.firstLogLoss, 4)} | ${pct(m.secondCondHitRate, 1)} / ${num(m.secondCondLogLoss, 4)} | ${pct(m.thirdCondHitRate, 1)} / ${num(m.thirdCondLogLoss, 4)} |`,
+      `| **${spec.id}** | ${m.applied}/${m.evaluated} (${pct(m.betRate, 1)}) | ${pct(m.hitRate)} (${m.hits}/${m.settled}) | ${pct(m.roi, 1)} | ${yen(m.net)} | ${m.balanceEnd.toLocaleString("en-US")}円 | ${m.maxDrawdown.toLocaleString("en-US")}円 | ${num(m.logLoss, 4)} | ${num(m.brierScore, 5)} | ${pct(m.top5HitRate, 1)} | ${pct(m.firstHitRate, 1)} / ${num(m.firstLogLoss, 4)} | ${pct(m.secondCondHitRate, 1)} / ${num(m.secondCondLogLoss, 4)} | ${pct(m.thirdCondHitRate, 1)} / ${num(m.thirdCondLogLoss, 4)} |`,
     );
   }
 
   lines.push("");
   lines.push("### 2. 期間別パフォーマンス比較");
   lines.push("");
-  lines.push("| 期間 | 対象R | モデル | 的中率 | 回収率 (ROI) | 収支 | 3連単LL | 1着LL | 2着条件LL |");
-  lines.push("| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+  lines.push("| 期間 | 母数R | モデル | 購入率 | 的中率 | 回収率 (ROI) | 収支 | 3連単LL | 1着LL | 2着条件LL |");
+  lines.push("| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const p of report.periods) {
     for (const spec of models) {
-      if (spec.role === "baseline" && spec.id !== "B13" && spec.id !== "B01") continue;
+      if (spec.role === "baseline" && spec.id !== "B13" && spec.id !== "B11" && spec.id !== "B01") continue;
       const m = p.models[spec.id];
       lines.push(
-        `| ${p.label} | ${p.evaluatedRaces} | **${spec.id}** | ${pct(m.hitRate)} | ${pct(m.roi, 1)} | ${yen(m.net)} | ${num(m.logLoss, 4)} | ${num(m.firstLogLoss, 4)} | ${num(m.secondCondLogLoss, 4)} |`,
+        `| ${p.label} | ${p.evaluatedRaces} | **${spec.id}** | ${pct(m.betRate, 1)} | ${pct(m.hitRate)} | ${pct(m.roi, 1)} | ${yen(m.net)} | ${num(m.logLoss, 4)} | ${num(m.firstLogLoss, 4)} | ${num(m.secondCondLogLoss, 4)} |`,
       );
     }
   }

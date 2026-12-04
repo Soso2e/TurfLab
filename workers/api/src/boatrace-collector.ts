@@ -13,7 +13,9 @@ import {
   VIRTUAL_BANKROLL_INITIAL_YEN, type B13V2FittedModel, type B13V2RaceFeatures,
 } from "../../../packages/shared/src/boatrace-b13-v2";
 import {
-  B13V4_VERSION, fitB13V4, predictB13V4, type B13V4FittedModel,
+  B13ENS_VERSION, B13V4_VERSION, computeRacePredictability, ensembleDistributions,
+  fitB13V4, pickHeadFixedTop2, predictB13V4,
+  type B13V4FittedModel, type RacePredictabilityAssessment,
 } from "../../../packages/shared/src/boatrace-b13-v4";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
@@ -55,10 +57,12 @@ export interface ShadowPredictionRecord {
   preUsedNoEx: boolean;
   inputs: B13V2RaceFeatures;
   trainingCount: number;
+  selection?: RacePredictabilityAssessment;
   predictions: {
     B13v2Pre: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v3Ex?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v4?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
+    B13Ens?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2NoEx: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -215,6 +219,13 @@ export class BoatCollector {
     const predPre = fPre.hasCompleteExhibition ? predictB13V2(models.modelPre, fPre) : predNoEx;
     const predV3Ex = fPre.hasCompleteExhibition && models.modelV3Ex ? predictB13V2(models.modelV3Ex, fPre) : predNoEx;
     const predV4 = models.modelV4 ? predictB13V4(models.modelV4, race, fPre) : predNoEx;
+    const predEnsDist = ensembleDistributions(predV3Ex.distribution, predV4.distribution, 0.5);
+    const selection = computeRacePredictability(
+      race,
+      fPre,
+      predV4.distribution,
+      models.modelV4?.venueStats.venueB1Diff[race.venue] ?? 0,
+    );
     const b13Dist = b13Distribution(models.b13Weights);
 
     const pick = (dist: readonly { combination: string; probability: number }[]) => ({
@@ -234,10 +245,16 @@ export class BoatCollector {
       preUsedNoEx,
       inputs: fPre,
       trainingCount: models.trainingCount,
+      selection,
       predictions: {
         B13v2Pre: { version: B13V2_VERSION, ...pick(predPre.distribution) },
         B13v3Ex: { version: B13V3EX_VERSION, ...pick(predV3Ex.distribution) },
-        B13v4: { version: B13V4_VERSION, ...pick(predV4.distribution) },
+        B13v4: {
+          version: B13V4_VERSION,
+          tickets: pickHeadFixedTop2(predV4.distribution),
+          top5: predV4.distribution.slice(0, 5),
+        },
+        B13Ens: { version: B13ENS_VERSION, ...pick(predEnsDist) },
         B13v2: { version: B13V2_VERSION, ...pick(predFull.distribution) },
         B13v2NoEx: { version: B13V2_VERSION, ...pick(predNoEx.distribution) },
         B13: { version: "b13-lane-pl-shadow-v1", ...pick(b13Dist) },

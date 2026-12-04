@@ -94,10 +94,14 @@ describe("boatrace-model-benchmark", () => {
     const report = runModelBenchmark(races, models, { evalFrom: "2026-11-21" });
     expect(report.evaluatedRaces).toBe(2);
     expect(report.overall.B13v3Ex.settled).toBe(2);
+    expect(report.overall.B13v3Ex.evaluated).toBe(2);
     expect(report.overall.B13v3Ex.firstHitRate).toBe(1);
+    expect(report.overall.B11.evaluated).toBe(2);
+    expect(report.overall.B11.applied + report.overall.B11.skipped).toBe(2);
     const md = formatBenchmarkMarkdown(report, models);
     expect(md).toContain("B13v3Ex");
-    expect(md).toContain("B13v2Pre");
+    expect(md).toContain("B13Ens");
+    expect(md).toContain("B11");
     expect(md).toContain("2着条件的中");
   });
 });

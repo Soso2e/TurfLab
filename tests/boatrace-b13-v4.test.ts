@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { BOATS, type BoatRecord } from "../packages/shared/src/boatrace";
 import { extractB13V2Features } from "../packages/shared/src/boatrace-b13-v2";
-import { fitB13V4, predictB13V4 } from "../packages/shared/src/boatrace-b13-v4";
+import {
+  computeRacePredictability,
+  ensembleDistributions,
+  fitB13V4,
+  pickHeadFixedTop2,
+  predictB13V4,
+} from "../packages/shared/src/boatrace-b13-v4";
 
 function makeRace(id: string, date: string, venue: string, order: [number, number, number], opts?: { withEx?: boolean }): BoatRecord {
   const withEx = opts?.withEx ?? true;
@@ -66,5 +72,17 @@ describe("B13v4 stage-specific & interaction Plackett-Luce", () => {
     const predNoEx = predictB13V4(model, noExRace, extractB13V2Features(noExRace));
     expect(predNoEx.distribution).toHaveLength(120);
     expect(predNoEx.distribution.reduce((a, b) => a + b.probability, 0)).toBeCloseTo(1, 10);
+
+    const headFixed = pickHeadFixedTop2(pred.distribution);
+    expect(headFixed).toHaveLength(2);
+    expect(headFixed[0][0]).toBe(headFixed[1][0]);
+
+    const ens = ensembleDistributions(pred.distribution, predNoEx.distribution, 0.5);
+    expect(ens).toHaveLength(120);
+    expect(ens.reduce((a, b) => a + b.probability, 0)).toBeCloseTo(1, 10);
+
+    const sel = computeRacePredictability(r1, extractB13V2Features(r1), pred.distribution, 1.0);
+    expect(sel.reasons).toContain("高イン場");
+    expect(typeof sel.recommended).toBe("boolean");
   });
 });

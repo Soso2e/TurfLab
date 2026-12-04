@@ -2,6 +2,7 @@
 // データリーク防止のため、場別イン強度などの事前統計は必ず訓練データ（発走前・評価日前確定）のみから算出する。
 import { BOATS, type BoatRecord } from "./boatrace";
 import {
+  analyzeExhibitionTendency,
   B13V2_CONFIG,
   B13V3EX_FEATURE_NAMES,
   buildV3ExFeatureMatrix,
@@ -11,9 +12,11 @@ import {
   type B13V2FittedModel,
   type B13V2NormStats,
   type B13V2RaceFeatures,
+  type ExhibitionScenario,
 } from "./boatrace-b13-v2";
 
 export const B13V4_VERSION = "b13-stage-interaction-pl-v4" as const;
+export const B13ENS_VERSION = "b13-ens-v3ex-v4" as const;
 
 export const B13V4_STAGE1_EXTRA_NAMES = [
   "venue_b1_diff",
@@ -473,4 +476,108 @@ export function predictB13V4(model: B13V4FittedModel, race: BoatRecord, features
 
   distribution.sort((a, b) => b.probability - a.probability || a.combination.localeCompare(b.combination));
   return { distribution };
+}
+
+/** 1着最有力艇を固定し、その頭の中から確率上位2点を選ぶ（不足時は全体上位2点へフォールバック）。 */
+export function pickHeadFixedTop2(
+  distribution: readonly { combination: string; probability: number }[],
+): string[] {
+  if (!distribution.length) return [];
+  const p1 = new Array<number>(7).fill(0);
+  for (const d of distribution) {
+    const head = Number(d.combination[0]);
+    if (head >= 1 && head <= 6) p1[head] += d.probability;
+  }
+  const bestHead = BOATS.reduce((best, b) => (p1[b] > p1[best] ? b : best), 1);
+  const headTickets = distribution.filter((d) => Number(d.combination[0]) === bestHead).slice(0, B13V2_CONFIG.ticketCount);
+  if (headTickets.length === B13V2_CONFIG.ticketCount) {
+    return headTickets.map((d) => d.combination);
+  }
+  return distribution.slice(0, B13V2_CONFIG.ticketCount).map((d) => d.combination);
+}
+
+/** 2つの3連単確率分布を加重平均して正規化済み分布を返す。 */
+export function ensembleDistributions(
+  distA: readonly { combination: string; probability: number }[],
+  distB: readonly { combination: string; probability: number }[],
+  weightA = 0.5,
+): { combination: string; probability: number }[] {
+  const weightB = 1 - weightA;
+  const map = new Map<string, number>();
+  for (const d of distA) map.set(d.combination, (map.get(d.combination) ?? 0) + d.probability * weightA);
+  for (const d of distB) map.set(d.combination, (map.get(d.combination) ?? 0) + d.probability * weightB);
+  const sum = [...map.values()].reduce((a, b) => a + b, 0) || 1;
+  return [...map.entries()]
+    .map(([combination, probability]) => ({ combination, probability: probability / sum }))
+    .sort((a, b) => b.probability - a.probability || a.combination.localeCompare(b.combination));
+}
+
+export interface RacePredictabilityAssessment {
+  score: number;
+  top2ProbSum: number;
+  p1Max: number;
+  exScenario: ExhibitionScenario;
+  venueB1Diff: number;
+  boat1GradePt: number | null;
+  tier: "high" | "medium" | "low";
+  recommended: boolean;
+  reasons: string[];
+}
+
+/** 発走前の展示傾向・場特性・1号艇級別・モデル確信度から「予測しやすさ・推奨購入」を評価する。 */
+export function computeRacePredictability(
+  _race: BoatRecord,
+  features: B13V2RaceFeatures,
+  distribution: readonly { combination: string; probability: number }[],
+  venueB1Diff: number,
+): RacePredictabilityAssessment {
+  const p1 = new Array<number>(7).fill(0);
+  for (const d of distribution) {
+    const head = Number(d.combination[0]);
+    if (head >= 1 && head <= 6) p1[head] += d.probability;
+  }
+  const bestHead = BOATS.reduce((best, b) => (p1[b] > p1[best] ? b : best), 1);
+  const p1Max = p1[bestHead];
+  const top2ProbSum = (distribution[0]?.probability ?? 0) + (distribution[1]?.probability ?? 0);
+
+  const exTend = analyzeExhibitionTendency(features);
+  const exScenario = exTend.scenario;
+  const boat1GradePt = features.gradePoints[0] ?? null;
+
+  const scenarioAdj =
+    exScenario === "in_vulnerable"
+      ? -0.04
+      : exScenario === "outer_attack"
+        ? -0.025
+        : exScenario === "in_dominant"
+          ? 0.01
+          : 0;
+  const gradeAdj = boat1GradePt !== null && boat1GradePt < 2 ? -0.04 : 0;
+  const venueAdj = venueB1Diff * 0.015;
+  const score = top2ProbSum + scenarioAdj + gradeAdj + venueAdj;
+
+  const reasons: string[] = [];
+  if (exScenario === "in_dominant") reasons.push("イン盤石展示");
+  else if (exScenario === "in_vulnerable") reasons.push("イン弱気展示");
+  else if (exScenario === "outer_attack") reasons.push("外枠伸び攻め警戒");
+  else if (exScenario === "course_change") reasons.push("進入変化");
+  if (boat1GradePt !== null && boat1GradePt < 2) reasons.push("1号艇B級");
+  if (venueB1Diff > 0.5) reasons.push("高イン場");
+  else if (venueB1Diff < -0.5) reasons.push("低イン場");
+  if (top2ProbSum >= 0.13) reasons.push("上位2点集中");
+
+  const tier: "high" | "medium" | "low" = score >= 0.135 ? "high" : score >= 0.105 ? "medium" : "low";
+  const recommended = exScenario !== "in_vulnerable" && (boat1GradePt === null || boat1GradePt >= 2) && score >= 0.115;
+
+  return {
+    score,
+    top2ProbSum,
+    p1Max,
+    exScenario,
+    venueB1Diff,
+    boat1GradePt,
+    tier,
+    recommended,
+    reasons,
+  };
 }

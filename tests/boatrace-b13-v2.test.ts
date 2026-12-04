@@ -255,6 +255,8 @@ describe("B13v2 contextual Plackett-Luce shadow", () => {
       expect(JSON.parse(frozen[0].body)).toMatchObject({ mainModel: "B13v3Ex", hasPreCutoffExhibition: true, preUsedNoEx: false });
       expect(JSON.parse(frozen[0].body).predictions.B13v3Ex.tickets).toHaveLength(2);
       expect(JSON.parse(frozen[0].body).predictions.B13v4.tickets).toHaveLength(2);
+      expect(JSON.parse(frozen[0].body).predictions.B13Ens.tickets).toHaveLength(2);
+      expect(JSON.parse(frozen[0].body).selection).toMatchObject({ tier: expect.any(String), recommended: expect.any(Boolean) });
       expect(JSON.parse(frozen[0].body).predictions.B13v2Pre.tickets).toHaveLength(2);
       expect(JSON.parse(frozen[1].body)).toMatchObject({ mainModel: "B13v3Ex", hasPreCutoffExhibition: true, preUsedNoEx: false });
 
