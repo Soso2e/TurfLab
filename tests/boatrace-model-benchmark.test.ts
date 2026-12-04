@@ -104,4 +104,22 @@ describe("boatrace-model-benchmark", () => {
     expect(md).toContain("B11");
     expect(md).toContain("2着条件的中");
   });
+
+  it("exports replay picks without training on results unavailable at the evaluation day", () => {
+    const early = convertBackfillToBoatRecord(makeRawBackfill("early", "2026-11-20", [1, 2, 3]));
+    const late = convertBackfillToBoatRecord(makeRawBackfill("late", "2026-11-20", [1, 3, 2]));
+    late.result!.evidence.fetchedAt = "2026-11-21T16:00:00+09:00";
+    const target = convertBackfillToBoatRecord(makeRawBackfill("target", "2026-11-21", [1, 2, 3]));
+    const trainingIds: string[][] = [];
+    const picks: unknown[] = [];
+    runModelBenchmark([early, late, target], [{
+      id: "test", label: "test", role: "baseline",
+      fit(samples) { trainingIds.push(samples.map((s) => s.race.id)); return true; },
+      predict: () => ({ distribution: [], tickets: ["1-2-3", "1-3-2"] }),
+    }], { evalFrom: "2026-11-21", onPredictions: (race, p) => picks.push({ race: race.id, picks: p }) });
+    expect(trainingIds).toEqual([["early"]]);
+    expect(picks).toEqual([{ race: "target", picks: [{
+      modelId: "test", tickets: ["1-2-3", "1-3-2"], stakePerTicket: 100, skipped: false,
+    }] }]);
+  });
 });

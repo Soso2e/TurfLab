@@ -201,6 +201,13 @@ export interface BenchmarkPrediction {
   skipped?: boolean;
 }
 
+export interface BenchmarkReplayPick {
+  modelId: string;
+  tickets: readonly string[];
+  stakePerTicket: number;
+  skipped: boolean;
+}
+
 export interface BenchmarkModelSpec {
   id: string;
   label: string;
@@ -684,7 +691,12 @@ function recordRaceToMetrics(
 export function runModelBenchmark(
   races: readonly BoatRecord[],
   models: readonly BenchmarkModelSpec[],
-  options: { evalFrom?: string; periods?: readonly BenchmarkPeriodSpec[]; preCutoffExhibitionOnly?: boolean } = {},
+  options: {
+    evalFrom?: string;
+    periods?: readonly BenchmarkPeriodSpec[];
+    preCutoffExhibitionOnly?: boolean;
+    onPredictions?: (race: BoatRecord, picks: readonly BenchmarkReplayPick[]) => void;
+  } = {},
 ): BenchmarkReport {
   const sorted = [...races].sort((a, b) => a.date.localeCompare(b.date) || (a.cutoff ?? "").localeCompare(b.cutoff ?? "") || a.id.localeCompare(b.id));
   const dates = [...new Set(sorted.map((r) => r.date))];
@@ -762,6 +774,12 @@ export function runModelBenchmark(
         preds.set(spec.id, { dist: pred.distribution, tickets, skipped });
       }
       if (!allReady) continue;
+
+      options.onPredictions?.(race, models.map((spec) => {
+        const p = preds.get(spec.id)!;
+        return { modelId: spec.id, tickets: p.tickets,
+          stakePerTicket: spec.stakePerTicket ?? B13V2_CONFIG.stakePerTicket, skipped: p.skipped };
+      }));
 
       dayEvaluated++;
       evaluatedRaces++;
