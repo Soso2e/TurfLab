@@ -589,9 +589,11 @@ it("builds simulation-vs-actual comparison and publishes local race_reviews", as
   });
 });
 
-it("restricts automatic selection to Kochi (NAR) and Tokyo (JRA) and filters out other tracks", async () => {
+it("restricts automatic selection to Kochi/Sonoda (NAR) and Tokyo (JRA) and filters out other tracks", async () => {
   expect(isAllowedAutoTrack("高知", "NAR")).toBe(true);
   expect(isAllowedAutoTrack("高知競馬場", "NAR")).toBe(true);
+  expect(isAllowedAutoTrack("園田", "NAR")).toBe(true);
+  expect(isAllowedAutoTrack("園田競馬場", "NAR")).toBe(true);
   expect(isAllowedAutoTrack("東京", "JRA")).toBe(true);
   expect(isAllowedAutoTrack("東京競馬場")).toBe(true);
   expect(isAllowedAutoTrack("大井", "NAR")).toBe(false);
@@ -599,6 +601,7 @@ it("restricts automatic selection to Kochi (NAR) and Tokyo (JRA) and filters out
   expect(isAllowedAutoTrack("京都", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("阪神", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("高知", "JRA")).toBe(false);
+  expect(isAllowedAutoTrack("園田", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("東京", "NAR")).toBe(false);
 
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -611,20 +614,20 @@ it("restricts automatic selection to Kochi (NAR) and Tokyo (JRA) and filters out
     return {
       races: [
         {
-          track: "大井", jurisdiction: "NAR", race_name: "他場1", race_no: 11,
-          race_key_human: "2026-11-24|大井|11R",
-          scheduled_start_at_jst: "2026-11-24T20:10:00+09:00",
-          distance_m: 1200, surface: "ダート",
-          horses: [{ horse_number: 1, horse_name: "テスト", jockey: "騎手", status: "active" }],
-          research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=20", headcount: 1 },
-        },
-        {
           track: "高知", jurisdiction: "NAR", race_name: "高知ファイナル", race_no: 12,
           race_key_human: "2026-11-24|高知|12R",
           scheduled_start_at_jst: "2026-11-24T20:50:00+09:00",
           distance_m: 1400, surface: "ダート",
           horses: [{ horse_number: 1, horse_name: "コウチホース", jockey: "赤岡修次", status: "active" }],
           research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=31", headcount: 1 },
+        },
+        {
+          track: "園田", jurisdiction: "NAR", race_name: "園田メイン", race_no: 11,
+          race_key_human: "2026-11-24|園田|11R",
+          scheduled_start_at_jst: "2026-11-24T16:15:00+09:00",
+          distance_m: 1400, surface: "ダート",
+          horses: [{ horse_number: 1, horse_name: "ソノダホース", jockey: "吉村智洋", status: "active" }],
+          research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=27", headcount: 1 },
         },
         {
           track: "京都", jurisdiction: "JRA", race_name: "他場2", race_no: 11,
@@ -646,14 +649,15 @@ it("restricts automatic selection to Kochi (NAR) and Tokyo (JRA) and filters out
 
   const discoveryPrompt = prompts.find((p) => p.includes("対象競馬場は高知競馬"));
   expect(discoveryPrompt).toBeDefined();
+  expect(discoveryPrompt).toContain("園田競馬");
   expect(discoveryPrompt).toContain("東京競馬場");
 
   const dailyDir = path.join(home, "exchange", "daily", "2026-11-24");
   const files = await readdir(dailyDir);
   expect(files).toHaveLength(1);
   const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
-  expect(report.races).toHaveLength(1);
-  expect(report.races[0].track).toBe("高知");
+  expect(report.races).toHaveLength(2);
+  expect(report.races.map((r: { track: string }) => r.track)).toEqual(["高知", "園田"]);
   expect(report.limitations.join(" ")).toContain("対象外競馬場を除外");
 });
 
