@@ -113,9 +113,9 @@ npm run boatrace:residual -- `
 
 場別は上位（07,20,13,06,21）と下位（05,23,17,11,01）で偏りがあるが、場あたり n ≤ 35 で過剰適合の懸念が大きく、単独の選別軸としては採用しない。1号艇級別は既に `existing` ゲートで使われており追加価値が薄い。
 
-### 候補戦略（登録前。この一覧に対して承認を受けてから実装する）
+### 候補戦略（10件を実装・L1/L2評価済み）
 
-既存の12モデル × 既存の選別軸に、観測シグナルに基づく薄い追加ゲートを1〜2段加える。各候補は「ベース戦略 + 追加フィルタ1個」を原則とし、積集合候補は少数に絞る。買い目構成・資金配分・券種変更は本バッチでは行わない（別研究）。
+既存の12モデル × 既存の選別軸に、観測シグナルに基づく薄い追加ゲートを1〜2段加える。`packages/shared/src/boatrace-strategy.ts` の `candidateSpecs()` に登録、ゲートは `StrategyGate`（cutoff時JST除外・必要、`conditions`タグ必要・除外）で締切前観測のみ。`decideStrategy` は `gate-blocked` 理由を分離集計する。評価には `scripts/boatrace-strategy-candidates-eval.ts`（`npm run boatrace:candidates`）を用い、既存の156戦略の予測・判断・資金台帳には触れない。
 
 | # | ID 案 | ベース | 追加ゲート |
 |---|---|---|---|
@@ -131,6 +131,35 @@ npm run boatrace:residual -- `
 | 10 | `B13v3Ex/model/30+in-dominant` | B13v3Ex/model/30 | `scenario:in_dominant` |
 
 追加ゲートはすべて**締切前に観測できる**特徴（`cutoff`時刻、`conditions`タグ）だけを使う。学習・予測コードは変更せず、`decideStrategy` の後段フィルタとして実装する。登録時点で IDとhashを固定し、途中変更は新プロトコル。
+
+### L1/L2 評価結果と当面の結論（過剰適合の警告）
+
+```powershell
+$cache = "$env:LOCALAPPDATA\TurfLab\strategy-research-20261204"
+# L2: 固定済みarchive-v4(566R、11-30〜12-3)のforecastsに対する候補10件の評価
+npm run boatrace:candidates -- --data 'C:\#Project\Server\TurfLab-data' --cache "$cache\archive-v4" --out "$cache\candidates-archive-v4"
+# L1: 固定済みhistorical-v3(5,686R、10-27〜12-3、入力5,379Rに取得時刻仮定あり)
+npm run boatrace:candidates -- --data 'C:\#Project\Server\TurfLab-data' --cache "$cache\historical-v3" --out "$cache\candidates-historical-v3" --backfill
+```
+
+| 評価軸 | L2 archive-v4 (566R, in-sample) | L1 historical (5,686R) |
+|---|---|---|
+| 候補10件中 純利益＋ | 10 / 10 | 1 / 10（+1,580円のみ） |
+| 最大払戻除外で＋ | 8 / 10 | 0 / 10 |
+| 回収率95%区間下限＞100% | 0 / 10 | 0 / 10 |
+| 期間安定（前後半差≤10pt） | 未分離 | 未分離 |
+
+L1 で唯一プラスだった `FIXED123/existing/100+exclude-noon` は純利益+1,580円・ROI 101.0%・CI 68.6-136.0%・最大DD 28,960円・最大払戻除外-10,980円で、L3採用の必要条件（下限100%超・最大払戻除外黒字・DD≤20k）を満たさない。他9件も L1 で9件がマイナス、全件が最大払戻除外で負。
+
+**判定**：残差分析で抽出した `in_dominant`・`noon`除外・`sigma:large`除外の3シグナルは、算出元の566R期間では強く見えたが、historical 5,686R で**独立に検証すると消える**。候補10件は L3 500R 前向きlockに値しない。実装・仕様・テストは残し、新プロトコルlockは**行わない**。L1はbackfill取得時刻仮定を含むため採用根拠には使えないが、**棄却根拠としては十分**（信号が本物なら歴史データでも薄く残るはず）。
+
+### 学び（次バッチで仮説源を変える）
+
+1. 残差を算出する**期間**と、仮説を**検証する期間**は分ける必要がある。今回は同一566R期間で算出→検証したためL2は in-sample 高性能・L1で崩壊という典型例を踏んだ。
+2. 次バッチの残差は、historical の前半（たとえば 10-20〜11-15）で算出 → 11-16以降の L1 と archive-v4 L2 で独立に検証、というウォークフォワード型に切り替える。
+3. シグナル検出の最小サンプル規模を引き上げる：場別・時間帯別は n≥50/セル、シナリオ別は n≥100/セル を目安に、残差分析スクリプト側で n未満のセルを「結論不可」として採用候補の根拠から除外する。
+4. 候補登録の**件数を減らす**。10件並列は多重比較の負担が大きい。次バッチは3件以下。
+5. `exclude-noon` だけはL1で唯一プラスだったため、ウォークフォワード設計で再検証する価値はある（棄却ではなく保留）。
 
 ### L3採用の必要条件（lock前に数値で宣言する）
 
