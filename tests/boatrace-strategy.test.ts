@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BOATS, type BoatRecord, type BoatResult } from "../packages/shared/src/boatrace";
-import { decideStrategy, strategySpecs, type StrategyForecast } from "../packages/shared/src/boatrace-strategy";
+import { candidateSpecs, decideStrategy, passesStrategyGates, strategySpecs, STRATEGY_VERSION, type StrategyForecast, type StrategySpec } from "../packages/shared/src/boatrace-strategy";
 import { buildStrategyForecasts, evaluateStrategies, summarizeStrategy } from "../packages/shared/src/boatrace-strategy-research";
 import type { BenchmarkModelSpec } from "../packages/shared/src/boatrace-model-benchmark";
 
@@ -117,6 +117,38 @@ describe("boat strategy research", () => {
     const f = forecast("a"), g = { ...f, modelId: "other" };
     const report = evaluateStrategies([f, g], new Map([["a", [result(f.date, 500)]]]), strategySpecs(["test", "other"]).filter((s) => s.selection === "none"));
     expect(report.agreement[0].groups[2]).toMatchObject({ count: 1, hitsA: 1, hitsB: 1, hitRateA: 1, hitRateB: 1 });
+  });
+  it("evaluates pre-cutoff gates on cutoff hour and condition tags without reading results or state", () => {
+    const f = forecast("a");
+    expect(passesStrategyGates(f, undefined)).toBe(true);
+    expect(passesStrategyGates(f, [])).toBe(true);
+    expect(passesStrategyGates(f, [{ kind: "exclude-cutoff-hour-jst", hours: [12] }])).toBe(false);
+    expect(passesStrategyGates(f, [{ kind: "exclude-cutoff-hour-jst", hours: [11] }])).toBe(true);
+    expect(passesStrategyGates(f, [{ kind: "require-cutoff-hour-jst", hours: [12] }])).toBe(true);
+    expect(passesStrategyGates(f, [{ kind: "require-cutoff-hour-jst", hours: [15, 16] }])).toBe(false);
+    const withScenario = { ...f, conditions: [...f.conditions, "scenario:in_dominant"] };
+    expect(passesStrategyGates(withScenario, [{ kind: "require-condition", condition: "scenario:in_dominant" }])).toBe(true);
+    expect(passesStrategyGates(f, [{ kind: "require-condition", condition: "scenario:in_dominant" }])).toBe(false);
+    expect(passesStrategyGates(f, [{ kind: "exclude-condition", condition: "boat1:A1" }])).toBe(false);
+  });
+  it("reports gate-blocked separately from threshold and existing-gate reasons", () => {
+    const gated: StrategySpec = { id: "B13/existing/100+exclude-noon", version: STRATEGY_VERSION,
+      modelId: "test", selection: "existing", targetRate: 100, initial: 100_000, cost: 200,
+      gates: [{ kind: "exclude-cutoff-hour-jst", hours: [11, 12, 13, 14] }] };
+    expect(decideStrategy(gated, forecast("a"), []).reason).toBe("gate-blocked");
+    const afternoon = { ...forecast("b"), cutoff: at("2026-12-02", 16) };
+    expect(decideStrategy(gated, afternoon, []).buy).toBe(true);
+    const blocked = { ...forecast("c"), existingAllowed: false };
+    expect(decideStrategy(gated, blocked, []).reason).toBe("existing-gate");
+  });
+  it("registers ten candidate specs with disjoint IDs and only pre-cutoff gates", () => {
+    const cs = candidateSpecs();
+    expect(cs).toHaveLength(10);
+    const baselineIds = new Set(strategySpecs(["B13", "B01", "FIXED123", "B13v3Ex"]).map((s) => s.id));
+    expect(cs.every((c) => !baselineIds.has(c.id))).toBe(true);
+    expect(new Set(cs.map((c) => c.id)).size).toBe(10);
+    expect(cs.every((c) => (c.gates?.length ?? 0) >= 1)).toBe(true);
+    expect(cs.every((c) => c.initial === 100_000 && c.cost === 200)).toBe(true);
   });
   it("resamples day blocks with variation even when the number of days is a power of two", () => {
     const fs = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => forecast(d, d));
