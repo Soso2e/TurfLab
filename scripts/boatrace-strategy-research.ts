@@ -9,7 +9,7 @@ import type { BoatRecord, BoatResult } from "../packages/shared/src/boatrace";
 import { mergeBoatArchives, type BoatArchiveInput } from "../packages/shared/src/boatrace-research";
 import { convertBackfillToBoatRecord, getStandardBenchmarkModels, mergeBackfillAndArchives, type RawBackfillRace } from "../packages/shared/src/boatrace-model-benchmark";
 import { buildStrategyForecasts, evaluateStrategies } from "../packages/shared/src/boatrace-strategy-research";
-import { decideStrategy, strategyCalibration, strategySpecs, STRATEGY_VERSION, type StrategyDecision, type StrategyForecast, type StrategySpec } from "../packages/shared/src/boatrace-strategy";
+import { candidateSpecs, decideStrategy, strategyCalibration, strategySpecs, STRATEGY_VERSION, type StrategyDecision, type StrategyForecast, type StrategySpec } from "../packages/shared/src/boatrace-strategy";
 import { loadArchiveInputs } from "./boatrace-research-cli";
 
 const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -165,7 +165,7 @@ export async function strategyCli() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     data: { type: "string" }, out: { type: "string" }, from: { type: "string" }, to: { type: "string" },
     historical: { type: "boolean", default: false }, runtime: { type: "string" },
-    cache: { type: "string" },
+    cache: { type: "string" }, candidates: { type: "boolean", default: false },
   } });
   const command = positionals[0];
   if (!["backtest", "rescore", "lock", "capture", "forward-report"].includes(command) || !values.data || !values.out)
@@ -178,7 +178,7 @@ export async function strategyCli() {
   const lockPath = join(out, "protocol.json");
   const data = loadStrategyDataset(dataRoot, values.historical);
   const models = getStandardBenchmarkModels();
-  const specs = strategySpecs(models.map((m) => m.id));
+  const specs = [...strategySpecs(models.map((m) => m.id)), ...(values.candidates ? candidateSpecs() : [])];
   const source = { dataSha: data.dataSha, codeHash: codeHash(), manifest: data.manifest, assumedTimeRaces: data.assumedTimeRaces };
   const progress = (date: string, training: number, forecasts: number) => console.log(`${date}: training=${training}, forecasts=${forecasts}`);
   if (command === "rescore") {
