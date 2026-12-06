@@ -89,3 +89,90 @@ npm run boatrace:strategies -- forward-report --data $data --out "$study\prospec
 本人用出力は`%LOCALAPPDATA%\TurfLab\strategy-research-20261204\`の`archive-v4`、`historical-v3`、`prospective-v2`。前向きプロトコルhashは`576c65e27c6ee51e2bc9e60bf3ae2267912a605a6f0686aaf530da128d6b5d21`。同一コードhashで両過去検証とプロトコル固定を実行した。研究タスク`TurfLab-BoatStrategyResearch-v2`の複数回の実行完了・終了コード0・ログ・同一評価hashを確認。初期の0R試行タスクは修正版へ置き換え、旧プロトコル原本は保持した。画面にコンソールが出ないことの目視確認は未実施。
 
 前向き記録は0/500R。締切前の実開催保存・公式精算・再起動後の購入済み残高の再現・500R到達を待つ。詳細結果と受入状況はPRを参照。
+
+## 残差分析（場・配当帯・艇数・1号艇級別・時間帯・σ・展示シナリオ）
+
+次の仮説源を特定するため、固定済みの `forecasts.jsonl`・`decisions.jsonl` と TurfLab-data の結果を突き合わせ、戦略別に軸別の損益を再集計する探索ツールを追加した（`scripts/boatrace-strategy-residual.ts`、`npm run boatrace:residual`）。既存の予測・判断・資金台帳は書換えず、別ディレクトリへ `residual.json`・`residual.md` だけを出力する。`rescore`と違い評価軸を追加するだけで、`outcome()`の会計規則は現行と同一。配当帯は決着後にしか分からないため選別軸にはできない（事後観測）。艇数は実質6固定でシグナルなし。n<20のセルは参照情報。
+
+```powershell
+# TurfLab-data を研究時点のsha (例: 36b813d8) にチェックアウトしてから実行する。
+# 現HEADが評価期間の一部を欠く場合がある。
+npm run boatrace:residual -- `
+  --data 'C:\#Project\Server\TurfLab-data' `
+  --cache "$env:LOCALAPPDATA\TurfLab\strategy-research-20261204\archive-v4" `
+  --out   "$env:LOCALAPPDATA\TurfLab\strategy-research-20261204\residual-archive-v4"
+```
+
+### archive-v4（566R、2026-11-30〜12-03）で観測されたムラ
+
+購入≥100の戦略の全体回収率降順トップは FIXED123/existing/100 (ROI +13.5%, net +8,400, 購入312)、B13/existing/100 と B01/existing/100 (いずれも +9.5%, net +5,910)。この三者と B13/existing/75・FIXED123/existing/75・B13v3Ex/model/30 の上位6戦略を跨いで次のムラが一貫していた。
+
+- **展示シナリオ `in_dominant`** — FIXED123/100で ROI +55.7% (n=138, net +15,360)、FIXED123/75で +54.2% (n=84)、B13/100で +36.3% (n=138)。`standard`・`course_change`・`outer_attack` はほぼ全戦略でマイナス寄りか平ら。
+- **時間帯 `noon`(11–14時JST)** — FIXED123/100で −27.0%、FIXED123/75で −63.5%、B13/75で −10.4%。一方 `afternoon`(15–17時)は +41.6%, +96.0%, +44.4%, +62.4% と広く正。`noon` を外す方向のフィルタ候補。
+- **σ区分 `large`** — FIXED123/100で −43.8% (n=34)、B13v3Ex/model/30で負の傾向。`small`・`medium` は正。サンプル小さく過剰適合の警戒が必要。
+
+場別は上位（07,20,13,06,21）と下位（05,23,17,11,01）で偏りがあるが、場あたり n ≤ 35 で過剰適合の懸念が大きく、単独の選別軸としては採用しない。1号艇級別は既に `existing` ゲートで使われており追加価値が薄い。
+
+### 候補戦略（10件を実装・L1/L2評価済み）
+
+既存の12モデル × 既存の選別軸に、観測シグナルに基づく薄い追加ゲートを1〜2段加える。`packages/shared/src/boatrace-strategy.ts` の `candidateSpecs()` に登録、ゲートは `StrategyGate`（cutoff時JST除外・必要、`conditions`タグ必要・除外）で締切前観測のみ。`decideStrategy` は `gate-blocked` 理由を分離集計する。評価には `scripts/boatrace-strategy-candidates-eval.ts`（`npm run boatrace:candidates`）を用い、既存の156戦略の予測・判断・資金台帳には触れない。
+
+| # | ID 案 | ベース | 追加ゲート |
+|---|---|---|---|
+| 1 | `B13/existing/100+exclude-noon` | B13/existing/100 | `cutoff` のJST時 ∉ [11,12,13,14] |
+| 2 | `B01/existing/100+exclude-noon` | B01/existing/100 | 同上 |
+| 3 | `FIXED123/existing/100+exclude-noon` | FIXED123/existing/100 | 同上 |
+| 4 | `B13v3Ex/model/30+exclude-noon` | B13v3Ex/model/30 | 同上 |
+| 5 | `B13/existing/100+in-dominant` | B13/existing/100 | 条件 `scenario:in_dominant` |
+| 6 | `FIXED123/existing/100+in-dominant` | FIXED123/existing/100 | 同上 |
+| 7 | `B13v3Ex/none/100+in-dominant` | B13v3Ex/none/100 | 同上 |
+| 8 | `B13/existing/100+in-dom-afternoon` | B13/existing/100 | `scenario:in_dominant` AND 時JST ∈ [15,16,17] |
+| 9 | `FIXED123/existing/100+exclude-sigma-large` | FIXED123/existing/100 | σ ∈ {small,medium} |
+| 10 | `B13v3Ex/model/30+in-dominant` | B13v3Ex/model/30 | `scenario:in_dominant` |
+
+追加ゲートはすべて**締切前に観測できる**特徴（`cutoff`時刻、`conditions`タグ）だけを使う。学習・予測コードは変更せず、`decideStrategy` の後段フィルタとして実装する。登録時点で IDとhashを固定し、途中変更は新プロトコル。
+
+### L1/L2 評価結果と当面の結論（過剰適合の警告）
+
+```powershell
+$cache = "$env:LOCALAPPDATA\TurfLab\strategy-research-20261204"
+# L2: 固定済みarchive-v4(566R、11-30〜12-3)のforecastsに対する候補10件の評価
+npm run boatrace:candidates -- --data 'C:\#Project\Server\TurfLab-data' --cache "$cache\archive-v4" --out "$cache\candidates-archive-v4"
+# L1: 固定済みhistorical-v3(5,686R、10-27〜12-3、入力5,379Rに取得時刻仮定あり)
+npm run boatrace:candidates -- --data 'C:\#Project\Server\TurfLab-data' --cache "$cache\historical-v3" --out "$cache\candidates-historical-v3" --backfill
+```
+
+| 評価軸 | L2 archive-v4 (566R, in-sample) | L1 historical (5,686R) |
+|---|---|---|
+| 候補10件中 純利益＋ | 10 / 10 | 1 / 10（+1,580円のみ） |
+| 最大払戻除外で＋ | 8 / 10 | 0 / 10 |
+| 回収率95%区間下限＞100% | 0 / 10 | 0 / 10 |
+| 期間安定（前後半差≤10pt） | 未分離 | 未分離 |
+
+L1 で唯一プラスだった `FIXED123/existing/100+exclude-noon` は純利益+1,580円・ROI 101.0%・CI 68.6-136.0%・最大DD 28,960円・最大払戻除外-10,980円で、L3採用の必要条件（下限100%超・最大払戻除外黒字・DD≤20k）を満たさない。他9件も L1 で9件がマイナス、全件が最大払戻除外で負。
+
+**判定**：残差分析で抽出した `in_dominant`・`noon`除外・`sigma:large`除外の3シグナルは、算出元の566R期間では強く見えたが、historical 5,686R で**独立に検証すると消える**。候補10件は L3 500R 前向きlockに値しない。実装・仕様・テストは残し、新プロトコルlockは**行わない**。L1はbackfill取得時刻仮定を含むため採用根拠には使えないが、**棄却根拠としては十分**（信号が本物なら歴史データでも薄く残るはず）。
+
+### 学び（次バッチで仮説源を変える）
+
+1. 残差を算出する**期間**と、仮説を**検証する期間**は分ける必要がある。今回は同一566R期間で算出→検証したためL2は in-sample 高性能・L1で崩壊という典型例を踏んだ。
+2. 次バッチの残差は、historical の前半（たとえば 10-20〜11-15）で算出 → 11-16以降の L1 と archive-v4 L2 で独立に検証、というウォークフォワード型に切り替える。
+3. シグナル検出の最小サンプル規模を引き上げる：場別・時間帯別は n≥50/セル、シナリオ別は n≥100/セル を目安に、残差分析スクリプト側で n未満のセルを「結論不可」として採用候補の根拠から除外する。
+4. 候補登録の**件数を減らす**。10件並列は多重比較の負担が大きい。次バッチは3件以下。
+5. `exclude-noon` だけはL1で唯一プラスだったため、ウォークフォワード設計で再検証する価値はある（棄却ではなく保留）。
+
+### L3採用の必要条件（lock前に数値で宣言する）
+
+L1(historical)は仮説生成、L2(archive)は候補絞り、採用根拠はL3(prospective)のみ。L3前向きプロトコルlockの直前に `report.md` 末尾へ以下の数値を明記し、以後線を動かさない。
+
+1. 日bootstrap回収率95%区間の**下限が100%以上**。
+2. **最大払戻を除外した純利益が黒字**。
+3. 期間安定：前半／後半（レース数で等分）の回収率差が**10pt以内**かつ両方で黒字。
+4. 購入数：L3 500R到達時点で**実購入≥200R**（実運用で意思決定として成立する頻度）。
+5. 最大DD：期間中の最大DD ≤ **元本(10万円)の20%** = 20,000円。
+6. 最大連敗：**30連敗以内**（心理的許容）。
+7. 較正：予測確率のBrier/log loss が同モデルの既存対照戦略より**悪化していない**。
+
+早期棄却：L3の前向き100R時点で区間下限<90%、またはコード・入力hash変更時は新プロトコル。棄却セルの条件別成績 n<30 は結論不可として採用根拠に使わない。
+
+この残差結果は単一期間（566R、11月30日〜12月3日）の観測であり、複数軸・複数戦略に跨る多重比較を未補正で選んでいる。採用判断ではなく、次バッチで登録する候補の優先順位付けに用いる。
