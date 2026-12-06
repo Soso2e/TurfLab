@@ -23,6 +23,7 @@
     "boatrace:research": "node scripts/run-tool.mjs tsx scripts/boatrace-research-cli.ts",
     "boatrace:benchmark": "node scripts/run-tool.mjs tsx scripts/boatrace-model-benchmark.ts",
     "boatrace:strategies": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-research.ts",
+    "boatrace:aptitude": "node scripts/run-tool.mjs tsx scripts/boatrace-model-aptitude.ts",
     "boatrace:residual": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-residual.ts",
     "boatrace:candidates": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-candidates-eval.ts",
     "c2:status": "node scripts/run-tool.mjs tsx scripts/c2-status.ts",
