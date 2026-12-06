@@ -271,6 +271,7 @@ export interface AptitudeResearchRecord {
   tickets: string[];
   probability: number | null;
   top1Boat: number | null;
+  top5?: { combination: string; probability: number }[];
   nativeAllowed: boolean;
   policyDecisions: Record<AptitudePolicy, { buy: boolean; reason: AptitudeDecisionReason; threshold: number | null }>;
 }

@@ -5,10 +5,11 @@
  * サブコマンド:
  *   discover       全過去レースから各モデルの得意/苦手条件を網羅発見（時系列分割の再現率検証付き）
  *   backtest       時系列ウォークフォワード検証＋反実仮想検証＋既存156戦略対照群比較
+ *   synergy        モデル間補完性・適性重複・予想一致精度・全見送り特徴の研究＋組み合わせ仮想戦略比較
  *   inspect        任意レース入力（--race-id または --race-json）に対する全モデル適性判定・予想比較
  *   lock           未使用データ前向き検証プロトコルの固定
  *   capture        締切前レースの全モデル予測＋適性判定（見送り含む）の不変記録
- *   forward-report 前向き記録の公式精算・適性判定妥当性検証・対照群比較
+ *   forward-report 前向き記録の公式精算・適性判定妥当性検証・組み合わせ戦略評価・対照群比較
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
@@ -25,11 +26,14 @@ import {
   APTITUDE_POLICIES,
   APTITUDE_VERSION,
   DEFAULT_APTITUDE_CONFIG,
+  ENSEMBLE_POLICIES,
+  analyzeCrossModelSynergy,
   buildModelAptitudeProfile,
   buildObservationsFromForecasts,
   computeObservationOutcome,
   evaluateAllPolicies,
   evaluateDiscoveryPersistence,
+  evaluateEnsembleStrategies,
   evaluateSelectionValidity,
   formatInspectionMarkdown,
   inspectRaceAcrossModels,
@@ -38,6 +42,8 @@ import {
   top1BoatFromPrediction,
   type AptitudePolicy,
   type AptitudeResearchRecord,
+  type CrossModelSynergyReport,
+  type EnsembleEvaluationResult,
   type ModelAptitudeProfile,
   type ModelPredictionSnapshot,
 } from "../packages/shared/src/aptitude";
@@ -239,6 +245,158 @@ function buildBacktestMarkdown(
   return lines.join("\n");
 }
 
+function buildSynergyMarkdown(
+  synergyByPolicy: Record<string, CrossModelSynergyReport>,
+  ensemble: EnsembleEvaluationResult,
+  wf: ReturnType<typeof runAptitudeWalkForward>,
+  meta: { dataSha: string; historical: boolean },
+): string {
+  const num = (v: number | null, d = 2) => (v === null ? "—" : v.toFixed(d));
+  const yen = (v: number | null) => (v === null ? "—" : `${Math.round(v)}円`);
+  const ci = (b: [number, number] | null) => (b ? `${pct(b[0])}〜${pct(b[1])}` : "—");
+  const ciPt = (b: [number, number] | null) => (b ? `${signedPt(b[0])}〜${signedPt(b[1])}` : "—");
+
+  const lines: string[] = [
+    "# モデル間補完性・適性重複・予想一致精度・全見送り特徴・組み合わせ仮想戦略 研究レポート",
+    "",
+    `- 生成時刻: ${new Date().toISOString()}`,
+    `- 評価期間: ${wf.evalFrom} 〜 ${wf.evalTo}（${wf.totalDates}開催日 / 対象レース ${ensemble.totalRaces.toLocaleString()}R / 記録レコード ${wf.totalRecords.toLocaleString()}件）`,
+    `- データSHA: \`${meta.dataSha}\` / 履歴モード: ${meta.historical ? "長期バックフィル込み（探索・検証用）" : "実収集アーカイブのみ"}`,
+    `- 比較対象: 既存対照群 ${wf.controlStrategyCount}戦略 / 単体適性 ${wf.aptitudeReports.length}戦略 / 組み合わせ仮想戦略 ${ensemble.strategies.length}戦略（全戦略 10万円初期資金・1R200円）`,
+    "",
+    "## 1. 組み合わせ仮想戦略 vs 単体適性戦略 vs 既存対照群（統合比較）",
+    "",
+    "|戦略ID|種別|購入R|購入率|平均参加モデル|的中率|ROI|95%日CI|最大除外ROI|純利益|最大除外純利益|対見送りリフト(95%CI)|対無条件投票差|最大DD|",
+    "|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---:|",
+  ];
+
+  const sortedEnsemble = [...ensemble.strategies].sort((a, b) => (b.adopted.roi ?? -1) - (a.adopted.roi ?? -1));
+  for (const s of sortedEnsemble) {
+    lines.push(
+      `|${s.spec.id}|組み合わせ|${s.purchased}|${pct(s.buyRate)}|${num(s.avgParticipatingModels, 1)}|${pct(s.adopted.hitRate)}|${pct(s.adopted.roi)}|${ci(s.adopted.roiDayBootstrap95)}|${pct(s.adopted.trimmedRoi)}|${s.bankroll.net}|${s.adopted.trimmedNet}|${signedPt(s.roiLiftVsSkipped)} (${ciPt(s.roiLiftBootstrap95)})|${signedPt(s.roiDiffVsAllModelsVote)}|${s.bankroll.maxDrawdown}|`,
+    );
+  }
+  lines.push("");
+
+  // 単体適性上位5戦略・既存対照群上位5戦略との並置サマリ
+  const topSingle = [...wf.aptitudeReports]
+    .filter((r) => r.validity.adopted.settled >= 100)
+    .sort((a, b) => (b.validity.adopted.roi ?? -1) - (a.validity.adopted.roi ?? -1))
+    .slice(0, 5);
+  const topEnsemble = sortedEnsemble.filter((s) => s.adopted.settled >= 100).slice(0, 5);
+  lines.push(
+    "### 1.1 代表戦略の横並び比較（精算100R以上の上位群）",
+    "",
+    "|区分|戦略ID|購入R|購入率|的中率|ROI|最大除外ROI|純利益|最大DD|",
+    "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ...topEnsemble.map((s) =>
+      `|組み合わせ|${s.spec.id}|${s.purchased}|${pct(s.buyRate)}|${pct(s.adopted.hitRate)}|${pct(s.adopted.roi)}|${pct(s.adopted.trimmedRoi)}|${s.bankroll.net}|${s.bankroll.maxDrawdown}|`,
+    ),
+    ...topSingle.map((r) =>
+      `|単体適性|${r.strategyId}|${r.purchased}|${pct(r.buyRate)}|${pct(r.validity.adopted.hitRate)}|${pct(r.validity.adopted.roi)}|${pct(r.validity.adopted.trimmedRoi)}|${r.bankroll.net}|${r.bankroll.maxDrawdown}|`,
+    ),
+    "",
+  );
+
+  for (const policy of ENSEMBLE_POLICIES) {
+    const syn = synergyByPolicy[policy];
+    if (!syn) continue;
+    lines.push(
+      `## 2. クロスモデル分析 [policy=${policy}]`,
+      "",
+      `- 対象レース: ${syn.totalRaces}R / 全ペア平均 適性採用Jaccard重複率: **${pct(syn.meanPairwiseJaccard)}** / 全ペア平均 日次損益相関: **${num(syn.meanDailyNetCorrelation, 3)}**`,
+      "",
+      "### 2.1 適性採用モデル数別の分布と成績（重複・難易度構造）",
+      "",
+      "|適性モデル数|R数|構成比|採用モデル平均的中率|採用モデル平均ROI|採用最大除外ROI|全モデル均等ROI(反実仮想)|1号艇1着率|1-2-3率|平均3連単配当|万舟率|",
+      "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+      ...syn.suitableCountDistribution.map((b) =>
+        `|${b.suitableModelCount}|${b.raceCount}|${pct(b.raceShare)}|${pct(b.adoptedAvgHitRate)}|${pct(b.adoptedAvgRoi)}|${pct(b.adoptedAvgTrimmedRoi)}|${pct(b.allModelsRoi)}|${pct(b.boat1WinRate)}|${pct(b.in123Rate)}|${yen(b.meanWinningPayout)}|${pct(b.upset10kRate)}|`,
+      ),
+      "",
+      "### 2.2 予想一致時の精度（同一買い目の推薦モデル数別：適性採用 vs 全モデル対照）",
+      "",
+      "|一致モデル数|適性買い目数|適性的中率|適性ROI|適性最大除外ROI|適性平均的中配当|対照(全モデル)買い目数|対照的中率|対照ROI|適性フィルタ差|",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+      ...syn.ticketAgreementBuckets.map((b) => {
+        const diff = b.aptitudeRoi !== null && b.allModelsRoi !== null ? b.aptitudeRoi - b.allModelsRoi : null;
+        return `|${b.label}|${b.aptitudeTicketCount}|${pct(b.aptitudeHitRate)}|${pct(b.aptitudeRoi)}|${pct(b.aptitudeTrimmedRoi)}|${yen(b.aptitudeAvgWinningPayout)}|${b.allModelsTicketCount}|${pct(b.allModelsHitRate)}|${pct(b.allModelsRoi)}|${signedPt(diff)}|`;
+      }),
+      "",
+      "### 2.3 1着予想艇（Top1）の一致率別成績（適性モデル2者以上採用レース）",
+      "",
+      "|Top1一致率帯|R数|構成比|参加適性モデル的中率|参加適性モデルROI|最大除外ROI|多数決1着的中率|1号艇予想割合|全モデル平均ROI|",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+      ...syn.top1AgreementBuckets.map((b) =>
+        `|${b.label}|${b.raceCount}|${pct(b.raceShare)}|${pct(b.avgHitRate)}|${pct(b.avgRoi)}|${pct(b.avgTrimmedRoi)}|${pct(b.consensusTop1WinRate)}|${pct(b.boat1PredictedShare)}|${pct(b.allModelsAvgRoi)}|`,
+      ),
+      "",
+      "### 2.4 全モデル見送り時の特徴（反実仮想検証と過剰濃縮条件）",
+      "",
+      `- 全モデル見送りレース: **${syn.allSkip.allSkipRaces}R / ${syn.totalRaces}R（${pct(syn.allSkip.allSkipShare)}）**`,
+      `- 反実仮想（全モデル均等買い）: 全見送り群 ROI **${pct(syn.allSkip.allSkipCounterfactual.roi)}** (95%CI ${ci(syn.allSkip.allSkipCounterfactual.roiDayBootstrap95)}, 最大除外 ${pct(syn.allSkip.allSkipCounterfactual.trimmedRoi)}) vs 採用あり群 ROI **${pct(syn.allSkip.anyBuyCounterfactual.roi)}** (95%CI ${ci(syn.allSkip.anyBuyCounterfactual.roiDayBootstrap95)})`,
+      `- **ROI差（採用あり − 全見送り）: ${signedPt(syn.allSkip.roiGapAnyMinusAllSkip)} (95%日ブロックCI ${ciPt(syn.allSkip.roiGapBootstrap95)})**`,
+      `- 全見送り群のレース構造: 1号艇1着率 ${pct(syn.allSkip.allSkipStructure.boat1WinRate)}（採用あり群 ${pct(syn.allSkip.anyBuyStructure.boat1WinRate)}）、1-2-3率 ${pct(syn.allSkip.allSkipStructure.in123Rate)}（同 ${pct(syn.allSkip.anyBuyStructure.in123Rate)}）、平均配当 ${yen(syn.allSkip.allSkipStructure.meanWinningPayout)}（同 ${yen(syn.allSkip.anyBuyStructure.meanWinningPayout)}）、万舟率 ${pct(syn.allSkip.allSkipStructure.upset10kRate)}（同 ${pct(syn.allSkip.anyBuyStructure.upset10kRate)}）`,
+      `- 全見送り群での個別モデル最良成績: ${syn.allSkip.bestModelInAllSkip ? `${syn.allSkip.bestModelInAllSkip.modelId} (ROI ${pct(syn.allSkip.bestModelInAllSkip.roi)}, 的中率 ${pct(syn.allSkip.bestModelInAllSkip.hitRate)}, n=${syn.allSkip.bestModelInAllSkip.settled})` : "—"}`,
+      "",
+    );
+
+    if (syn.allSkip.enrichedConditions.length > 0) {
+      lines.push(
+        "**全モデル見送りレースに過剰濃縮される締切前条件（上位10件）**",
+        "",
+        "|条件|次数|全体R|全見送りR|全見送り率|過剰濃縮倍率|全見送り時 全モデルROI|",
+        "|---|---:|---:|---:|---:|---:|---:|",
+        ...syn.allSkip.enrichedConditions.slice(0, 10).map((c) =>
+          `|${c.label}|${c.order}|${c.totalRaces}|${c.allSkipRaces}|${pct(c.allSkipRate)}|${c.enrichmentRatio.toFixed(2)}x|${pct(c.allModelsRoiInAllSkip)}|`,
+        ),
+        "",
+      );
+    }
+
+    // 補完性トップペア（低重複かつ補完ROIが高いペア、および高重複ペア）
+    const highOverlap = [...syn.overlapPairs]
+      .filter((p) => p.jaccard !== null)
+      .sort((a, b) => (b.jaccard ?? 0) - (a.jaccard ?? 0))
+      .slice(0, 6);
+    const lowOverlap = [...syn.overlapPairs]
+      .filter((p) => p.jaccard !== null)
+      .sort((a, b) => (a.jaccard ?? 1) - (b.jaccard ?? 1))
+      .slice(0, 6);
+
+    lines.push(
+      "### 2.5 モデル間の適性重複・補完性ペア（上位重複 vs 低重複・高補完）",
+      "",
+      "**重複が最も高いペア（上位6組）**",
+      "",
+      "|モデルA|モデルB|Jaccard重複|スコア相関|日次損益相関|両方採用|Aのみ採用ROI(n)|Bのみ採用ROI(n)|",
+      "|---|---|---:|---:|---:|---:|---:|---:|",
+      ...highOverlap.map((p) =>
+        `|${p.modelA}|${p.modelB}|${pct(p.jaccard)}|${num(p.scoreCorrelation, 2)}|${num(p.dailyNetCorrelation, 2)}|${p.bothBuy}|${pct(p.onlyARoi)} (${p.onlyASettled})|${pct(p.onlyBRoi)} (${p.onlyBSettled})|`,
+      ),
+      "",
+      "**重複が最も低い（補完性の高い）ペア（上位6組）**",
+      "",
+      "|モデルA|モデルB|Jaccard重複|スコア相関|日次損益相関|Aのみ採用ROI(n)|Bのみ採用ROI(n)|A外れ/見送り→B的中|和集合的中率|",
+      "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+      ...lowOverlap.map((p) =>
+        `|${p.modelA}|${p.modelB}|${pct(p.jaccard)}|${num(p.scoreCorrelation, 2)}|${num(p.dailyNetCorrelation, 2)}|${pct(p.onlyARoi)} (${p.onlyASettled})|${pct(p.onlyBRoi)} (${p.onlyBSettled})|${p.aMissBHitCount}|${pct(p.unionHitRate)}|`,
+      ),
+      "",
+      "### 2.6 モデル別の単独／少数派採用貢献（他モデルが見送るレースでの活躍）",
+      "",
+      "|モデル|総採用R|単独採用R|単独的中率|単独ROI|少数派(≤2)採用R|少数派的中率|少数派ROI|",
+      "|---|---:|---:|---:|---:|---:|---:|---:|",
+      ...syn.modelUniqueContributions.map((u) =>
+        `|${u.modelId}|${u.adoptedRaces}|${u.soloAdoptedRaces}|${pct(u.soloHitRate)}|${pct(u.soloRoi)}|${u.rareAdoptedRaces}|${pct(u.rareHitRate)}|${pct(u.rareRoi)}|`,
+      ),
+      "",
+    );
+  }
+
+  return lines.join("\n");
+}
+
 interface AptitudeProtocol {
   version: typeof APTITUDE_VERSION;
   lockedAt: string;
@@ -343,9 +501,9 @@ export async function aptitudeCli() {
   });
 
   const command = positionals[0];
-  if (!["discover", "backtest", "inspect", "lock", "capture", "forward-report"].includes(command)) {
+  if (!["discover", "backtest", "synergy", "inspect", "lock", "capture", "forward-report"].includes(command)) {
     throw new Error(
-      "Usage: boatrace-model-aptitude.ts <discover|backtest|inspect|lock|capture|forward-report> --data <TurfLab-data-main> [--out <private-dir>] [--cache <dir>] [--profiles <profiles.json>] [--historical] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--split-date YYYY-MM-DD] [--race-id <id> | --race-json <file>] [--policy avoid-weak|positive|top50|top30]",
+      "Usage: boatrace-model-aptitude.ts <discover|backtest|synergy|inspect|lock|capture|forward-report> --data <TurfLab-data-main> [--out <private-dir>] [--cache <dir>] [--profiles <profiles.json>] [--historical] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--split-date YYYY-MM-DD] [--race-id <id> | --race-json <file>] [--policy avoid-weak|positive|top50|top30]",
     );
   }
   if (!values.data) throw new Error("--data <clean-main-checkout> is required");
@@ -447,6 +605,76 @@ export async function aptitudeCli() {
     writeFileSync(join(out, "report.json"), jsonStr(reportPayload));
     writeFileSync(join(out, "report.md"), buildBacktestMarkdown(wf, { dataSha: data.dataSha, historical: values.historical }));
     console.log(`Walk-forward aptitude backtest complete: ${wf.totalRecords} records, ${wf.aptitudeReports.length} aptitude strategies vs ${wf.controlStrategyCount} controls -> ${out}`);
+    return;
+  }
+
+  if (command === "synergy") {
+    if (!out) throw new Error("synergy requires --out <private-dir>");
+    const forecasts = await loadOrBuildForecasts(data, { cache: values.cache, to: values.to });
+    const wf = runAptitudeWalkForward(forecasts, raceById, data.results, {
+      from: values.from,
+      to: values.to,
+      progress: (date, i, total) => {
+        if (i === 1 || i === total || i % 10 === 0) console.log(`[synergy-wf] ${i}/${total} ${date}`);
+      },
+    });
+
+    const finalOutcomes = new Map<string, NonNullable<ReturnType<typeof computeObservationOutcome>>>();
+    for (const f of forecasts) {
+      if (f.date < wf.evalFrom || f.date > wf.evalTo) continue;
+      const res = resultAt(data.results.get(f.raceId) ?? []);
+      const oc = computeObservationOutcome(f, res);
+      if (oc) finalOutcomes.set(`${f.modelId}|${f.raceId}`, oc);
+    }
+
+    const synergyByPolicy: Record<string, CrossModelSynergyReport> = {};
+    for (const pol of ENSEMBLE_POLICIES) {
+      synergyByPolicy[pol] = analyzeCrossModelSynergy(wf.records, finalOutcomes, data.results, pol, wf.finalProfiles);
+    }
+    const ensemble = evaluateEnsembleStrategies(wf.records, data.results);
+
+    mkdirSync(out, { recursive: true });
+    writeResearchRows(join(out, "aptitude-records.jsonl"), wf.records);
+    writeFileSync(join(out, "profiles.json"), jsonStr(wf.finalProfiles));
+    writeFileSync(
+      join(out, "synergy-report.json"),
+      jsonStr({
+        version: APTITUDE_VERSION,
+        generatedAt: new Date().toISOString(),
+        dataSha: data.dataSha,
+        codeHash: aptitudeCodeHash(),
+        historical: values.historical,
+        evalFrom: wf.evalFrom,
+        evalTo: wf.evalTo,
+        totalDates: wf.totalDates,
+        totalRaces: ensemble.totalRaces,
+        totalRecords: wf.totalRecords,
+        controlStrategyCount: wf.controlStrategyCount,
+        controlComparison: wf.controlComparison,
+        singleAptitudeSummary: wf.aptitudeReports.map((r) => ({
+          strategyId: r.strategyId,
+          modelId: r.modelId,
+          policy: r.policy,
+          purchased: r.purchased,
+          buyRate: r.buyRate,
+          roi: r.validity.adopted.roi,
+          trimmedRoi: r.validity.adopted.trimmedRoi,
+          net: r.bankroll.net,
+          trimmedNet: r.validity.adopted.trimmedNet,
+          maxDrawdown: r.bankroll.maxDrawdown,
+          roiLift: r.validity.roiLift,
+        })),
+        ensemble,
+        synergyByPolicy,
+      }),
+    );
+    writeFileSync(
+      join(out, "synergy-report.md"),
+      buildSynergyMarkdown(synergyByPolicy, ensemble, wf, { dataSha: data.dataSha, historical: values.historical }),
+    );
+    console.log(
+      `Cross-model synergy & ensemble study complete: ${ensemble.totalRaces} races, ${ensemble.strategies.length} ensemble strategies vs ${wf.aptitudeReports.length} single + ${wf.controlStrategyCount} control -> ${out}`,
+    );
     return;
   }
 
@@ -591,6 +819,7 @@ export async function aptitudeCli() {
             tickets: m.prediction.tickets,
             probability: m.prediction.probability,
             top1Boat: m.prediction.top1Boat,
+            top5: m.prediction.top5,
             nativeAllowed: m.prediction.nativeAllowed,
             policyDecisions: evaluateAllPolicies(m.verdict, m.aptitudeScore, m.prediction, prof, protocol.config),
           };
@@ -645,6 +874,12 @@ export async function aptitudeCli() {
     });
   });
 
+  const ensemble = evaluateEnsembleStrategies(allForwardRecords, data.results);
+  const synergyByPolicy: Record<string, CrossModelSynergyReport> = {};
+  for (const pol of ENSEMBLE_POLICIES) {
+    synergyByPolicy[pol] = analyzeCrossModelSynergy(allForwardRecords, outcomes, data.results, pol, profilesObj);
+  }
+
   const evalSummary = {
     version: APTITUDE_VERSION,
     generatedAt: new Date().toISOString(),
@@ -653,11 +888,38 @@ export async function aptitudeCli() {
     minProspectiveRaces: protocol.minProspectiveRaces,
     records: allForwardRecords.length,
     strategies: summaryRows,
+    ensembleStrategies: ensemble.strategies,
+    synergyByPolicy,
   };
-  const evalHash = sha256(jsonStr(summaryRows));
+  const evalHash = sha256(jsonStr({ summaryRows, ensembleStrategies: ensemble.strategies }));
   const evalPath = join(out, "evaluations", `${evalHash}.json`);
   if (!existsSync(evalPath)) immutableWrite(evalPath, evalSummary);
-  console.log(`Forward aptitude report: ${existingPackets.length}/${protocol.minProspectiveRaces} races (${allForwardRecords.length} records) -> ${evalPath}`);
+
+  const mdLines = [
+    `# 前向き適性・組み合わせ仮想戦略 評価レポート（${existingPackets.length}/${protocol.minProspectiveRaces}R）`,
+    "",
+    `- 生成時刻: ${evalSummary.generatedAt}`,
+    `- プロトコルハッシュ: \`${protocolHash}\``,
+    `- 記録レース: ${existingPackets.length}R / 記録レコード: ${allForwardRecords.length}件`,
+    "",
+    "## 組み合わせ仮想戦略（前向き）",
+    "",
+    "|戦略ID|購入R|購入率|的中率|ROI|最大除外ROI|純利益|残高|最大DD|",
+    "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ...ensemble.strategies.map((s) =>
+      `|${s.spec.id}|${s.purchased}|${pct(s.buyRate)}|${pct(s.adopted.hitRate)}|${pct(s.adopted.roi)}|${pct(s.adopted.trimmedRoi)}|${s.bankroll.net}|${s.bankroll.cash}|${s.bankroll.maxDrawdown}|`,
+    ),
+    "",
+    "## 全モデル見送り状況（前向き）",
+    "",
+    ...ENSEMBLE_POLICIES.map((pol) => {
+      const syn = synergyByPolicy[pol];
+      return `- [${pol}] 全見送り ${syn.allSkip.allSkipRaces}/${syn.totalRaces}R (${pct(syn.allSkip.allSkipShare)}), 反実仮想ROI: 全見送り ${pct(syn.allSkip.allSkipCounterfactual.roi)} vs 採用あり ${pct(syn.allSkip.anyBuyCounterfactual.roi)}`;
+    }),
+    "",
+  ];
+  writeFileSync(join(out, "forward-latest.md"), mdLines.join("\n"));
+  console.log(`Forward aptitude report: ${existingPackets.length}/${protocol.minProspectiveRaces} races (${allForwardRecords.length} records, ${ensemble.strategies.length} ensemble strategies) -> ${evalPath}`);
 }
 
 if (process.argv[1]?.endsWith("boatrace-model-aptitude.ts")) {

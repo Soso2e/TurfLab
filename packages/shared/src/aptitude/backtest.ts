@@ -493,6 +493,7 @@ export function runAptitudeWalkForward(
           tickets: f.tickets,
           probability: f.probability,
           top1Boat: item.top1Boat,
+          top5: f.distribution ? f.distribution.slice(0, 5) : [],
           nativeAllowed: f.nativeAllowed,
           policyDecisions,
         });
