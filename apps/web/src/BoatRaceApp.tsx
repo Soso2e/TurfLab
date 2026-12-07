@@ -9,6 +9,19 @@ import { type ExhibitionTendency } from "../../../packages/shared/src/boatrace-b
 import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
+import {
+  filterAndSortBoatRaces,
+  formatJstTime,
+  groupBoatRacesByHour,
+  groupBoatRacesByVenue,
+  summarizeTimeBands,
+  summarizeVenues,
+  type BoatRaceFilter,
+  type BoatRaceSigmaFilter,
+  type BoatRaceSort,
+  type BoatRaceTimeBand,
+  type BoatRaceViewMode,
+} from "./boatrace-schedule";
 import "./boatrace.css";
 
 const BASE = "/boatrace";
@@ -543,9 +556,13 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   const [controlError, setControlError] = useState("");
   const [busy, setBusy] = useState(false);
   const [venue, setVenue] = useState("");
-  const [raceFilter, setRaceFilter] = useState("all");
-  const [raceSort, setRaceSort] = useState("time");
-  const [sigmaFilter, setSigmaFilter] = useState("all");
+  const [viewMode, setViewMode] = useState<BoatRaceViewMode>("venue");
+  const [timeBand, setTimeBand] = useState<BoatRaceTimeBand>("all");
+  const [hideFinished, setHideFinished] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [raceFilter, setRaceFilter] = useState<BoatRaceFilter>("all");
+  const [raceSort, setRaceSort] = useState<BoatRaceSort>("time");
+  const [sigmaFilter, setSigmaFilter] = useState<BoatRaceSigmaFilter>("all");
   const [visibleCount, setVisibleCount] = useState(24);
   const [refresh, setRefresh] = useState(0);
   const [loaded, setLoaded] = useState<{ key: string; data?: Data; error?: string }>();
@@ -636,22 +653,35 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
     </section>
   </>;
   else {
-    const venues = [...new Set(data.races.map((race) => race.venueName))];
-    const filtered = data.races.filter((race) => (!venues.includes(venue) || race.venueName === venue) &&
-      (sigmaFilter === "all" || (sigmaFilter === "missing" ? race.research?.sigmaClass === null : race.research?.sigmaClass === sigmaFilter)) &&
-      (raceFilter === "all" || (raceFilter === "predicted" ? race.tickets.length > 0 :
-        raceFilter === "results" ? Boolean(race.top3?.length) || race.state === "void" :
-        raceFilter === "waiting" ? race.state === "pending" : race.state === raceFilter)))
-      .sort((a, b) => {
-        const time = (a.cutoff ?? "\uffff").localeCompare(b.cutoff ?? "\uffff");
-        if (raceSort === "sigma") {
-          const sa = a.research?.sigma ?? null, sb = b.research?.sigma ?? null;
-          return (sa === null || sb === null ? Number(sa === null) - Number(sb === null) : sa - sb) || time || a.id.localeCompare(b.id);
-        }
-        if (raceSort === "venue") return a.venueName.localeCompare(b.venueName, "ja") || a.number - b.number || a.id.localeCompare(b.id);
-        if (raceSort === "latest") return a.cutoff && b.cutoff ? -time || a.id.localeCompare(b.id) : a.cutoff ? -1 : b.cutoff ? 1 : a.id.localeCompare(b.id);
-        return time || a.id.localeCompare(b.id);
+    const venueSummaries = summarizeVenues(data.races);
+    const timeBandSummaries = summarizeTimeBands(data.races);
+    const activeVenue = venueSummaries.some((v) => v.venueName === venue) ? venue : "";
+    const filtered = filterAndSortBoatRaces(data.races, {
+      venue: activeVenue,
+      timeBand,
+      raceFilter,
+      sigmaFilter,
+      raceSort,
+      hideFinished,
+    });
+    const venueGroups = viewMode === "venue" ? groupBoatRacesByVenue(filtered, raceSort) : [];
+    const hourGroups = viewMode === "time" ? groupBoatRacesByHour(filtered, raceSort) : [];
+    const groupKeys =
+      viewMode === "venue"
+        ? venueGroups.map((g) => `venue:${g.venueName}`)
+        : viewMode === "time"
+          ? hourGroups.map((g) => `hour:${g.key}`)
+          : [];
+    const toggleGroup = (key: string) => {
+      setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+    };
+    const setAllGroupsCollapsed = (collapsed: boolean) => {
+      setCollapsedGroups((prev) => {
+        const next = { ...prev };
+        for (const key of groupKeys) next[key] = collapsed;
+        return next;
       });
+    };
     const frozenCount = data.races.filter((race) => race.tickets.length).length;
     const settledCount = data.races.filter((race) => race.net !== null).length;
     content = <>
@@ -700,39 +730,169 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
       <section className="panel">
         <div className="section-heading">
           <h2>{day} 開催</h2>
-          {venues.length > 1 ? (
-            <label className="boat-venue-filter">
-              <span>場</span>
-              <select value={venues.includes(venue) ? venue : ""} onChange={(event) => { setVenue(event.target.value); setVisibleCount(24); }}>
-                <option value="">全場</option>{venues.map((name) => <option key={name}>{name}</option>)}
-              </select>
-            </label>
-          ) : <span>{filtered.length}レース</span>}
+          <div className="boat-view-tabs" role="tablist" aria-label="表示形式">
+            {([
+              ["venue", "レース場ごと"],
+              ["time", "時間ごと"],
+              ["list", "一覧"],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={viewMode === mode}
+                className={`boat-view-tab ${viewMode === mode ? "is-active" : ""}`}
+                onClick={() => { setViewMode(mode); setVisibleCount(24); }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginBottom: 12 }}>
+        {venueSummaries.length > 1 && (
+          <div className="boat-chip-row" aria-label="レース場絞り込み">
+            <button
+              type="button"
+              className={`boat-chip ${activeVenue === "" ? "is-active" : ""}`}
+              onClick={() => { setVenue(""); setVisibleCount(24); }}
+            >
+              全場 <small>{data.races.length}</small>
+            </button>
+            {venueSummaries.map((v) => (
+              <button
+                key={v.venueName}
+                type="button"
+                className={`boat-chip ${activeVenue === v.venueName ? "is-active" : ""}`}
+                onClick={() => { setVenue(activeVenue === v.venueName ? "" : v.venueName); setVisibleCount(24); }}
+              >
+                {v.venueName} <small>{v.count}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="boat-chip-row" aria-label="時間帯絞り込み">
+          <button
+            type="button"
+            className={`boat-chip ${timeBand === "all" ? "is-active" : ""}`}
+            onClick={() => { setTimeBand("all"); setVisibleCount(24); }}
+          >
+            全時間帯 <small>{data.races.length}</small>
+          </button>
+          {timeBandSummaries.map((tb) => (
+            <button
+              key={tb.band}
+              type="button"
+              disabled={tb.count === 0}
+              className={`boat-chip ${timeBand === tb.band ? "is-active" : ""}`}
+              onClick={() => { setTimeBand(timeBand === tb.band ? "all" : tb.band); setVisibleCount(24); }}
+            >
+              {tb.shortLabel} <small>{tb.count}</small>
+            </button>
+          ))}
+        </div>
+        <div className="boat-filter-bar">
           <label className="boat-venue-filter"><span>表示</span>
-            <select value={raceFilter} onChange={(event) => { setRaceFilter(event.target.value); setVisibleCount(24); }}>
+            <select value={raceFilter} onChange={(event) => { setRaceFilter(event.target.value as BoatRaceFilter); setVisibleCount(24); }}>
               <option value="all">全レース</option><option value="predicted">予想記録あり</option>
               <option value="waiting">未精算</option><option value="results">結果取得済</option>
               <option value="scheduled">締切前</option><option value="settled">精算済</option>
             </select>
           </label>
           <label className="boat-venue-filter"><span>並び順</span>
-            <select value={raceSort} onChange={(event) => { setRaceSort(event.target.value); setVisibleCount(24); }}>
+            <select value={raceSort} onChange={(event) => { setRaceSort(event.target.value as BoatRaceSort); setVisibleCount(24); }}>
               <option value="time">締切が早い順</option><option value="latest">締切が遅い順</option><option value="venue">開催場・R順</option><option value="sigma">級別σ昇順（研究）</option>
             </select>
           </label>
           <label className="boat-venue-filter"><span>級別ばらつき（研究）</span>
-            <select value={sigmaFilter} onChange={(event) => { setSigmaFilter(event.target.value); setVisibleCount(24); }}>
+            <select value={sigmaFilter} onChange={(event) => { setSigmaFilter(event.target.value as BoatRaceSigmaFilter); setVisibleCount(24); }}>
               <option value="all">すべて</option><option value="small">小</option><option value="normal">普通</option>
               <option value="large">大</option><option value="missing">未判定（欠損）</option>
             </select>
           </label>
+          <label className="boat-toggle-check">
+            <input
+              type="checkbox"
+              checked={hideFinished}
+              onChange={(event) => { setHideFinished(event.target.checked); setVisibleCount(24); }}
+            />
+            <span>終了分を隠す</span>
+          </label>
         </div>
-        <p className="boat-muted" role="status">{data.races.length}R中 {filtered.length}R該当 ／ {Math.min(visibleCount, filtered.length)}R表示</p>
-        {filtered.length ? <div className="boat-race-list">{filtered.slice(0, visibleCount).map((race) => <RaceCard key={race.id} race={race} />)}</div>
-          : <p className="boat-muted">{data.races.length ? "条件に一致するレースはありません。" : "この日の公式番組はまだ保存されていません。"}</p>}
-        {filtered.length > visibleCount && <button type="button" className="secondary" onClick={() => setVisibleCount((n) => n + 24)}>さらに表示（残り {filtered.length - visibleCount}R）</button>}
+        <div className="boat-list-meta">
+          <p className="boat-muted" role="status">
+            {data.races.length}R中 {filtered.length}R該当
+            {viewMode === "venue" && venueGroups.length > 0 && `（${venueGroups.length}場）`}
+            {viewMode === "time" && hourGroups.length > 0 && `（${hourGroups.length}時間帯）`}
+            {viewMode === "list" && ` ／ ${Math.min(visibleCount, filtered.length)}R表示`}
+          </p>
+          {viewMode !== "list" && groupKeys.length > 1 && (
+            <div className="boat-group-actions">
+              <button type="button" className="boat-link-btn" onClick={() => setAllGroupsCollapsed(false)}>すべて開く</button>
+              <button type="button" className="boat-link-btn" onClick={() => setAllGroupsCollapsed(true)}>すべて閉じる</button>
+            </div>
+          )}
+        </div>
+        {!filtered.length ? (
+          <p className="boat-muted">{data.races.length ? "条件に一致するレースはありません。" : "この日の公式番組はまだ保存されていません。"}</p>
+        ) : viewMode === "venue" || viewMode === "time" ? (
+          <div className="boat-groups">
+            {(viewMode === "venue"
+              ? venueGroups.map((group) => ({
+                  key: `venue:${group.venueName}`,
+                  title: group.venueName,
+                  count: group.races.length,
+                  timeRange: group.firstCutoff
+                    ? `${formatJstTime(group.firstCutoff)}〜${formatJstTime(group.lastCutoff)}`
+                    : null,
+                  frozenCount: group.frozenCount,
+                  settledCount: group.settledCount,
+                  races: group.races,
+                }))
+              : hourGroups.map((group) => ({
+                  key: `hour:${group.key}`,
+                  title: group.label,
+                  count: group.races.length,
+                  timeRange: null,
+                  frozenCount: group.frozenCount,
+                  settledCount: group.settledCount,
+                  races: group.races,
+                }))
+            ).map((group) => {
+              const collapsed = Boolean(collapsedGroups[group.key]);
+              return (
+                <section className="boat-group" key={group.key}>
+                  <button
+                    type="button"
+                    className="boat-group-header"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleGroup(group.key)}
+                  >
+                    <span className="boat-group-title">
+                      <span className="boat-group-chevron" aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
+                      <strong>{group.title}</strong>
+                      <span className="boat-group-count">{group.count}R</span>
+                    </span>
+                    <span className="boat-group-meta">
+                      {group.timeRange && <span>{group.timeRange}</span>}
+                      {group.frozenCount > 0 && <span className="boat-group-badge">凍結 {group.frozenCount}</span>}
+                      {group.settledCount > 0 && <span className="boat-group-badge is-settled">精算 {group.settledCount}</span>}
+                    </span>
+                  </button>
+                  {!collapsed && (
+                    <div className="boat-race-grid">
+                      {group.races.map((race) => <RaceCard key={race.id} race={race} />)}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        ) : (
+          <>
+            <div className="boat-race-list">{filtered.slice(0, visibleCount).map((race) => <RaceCard key={race.id} race={race} />)}</div>
+            {filtered.length > visibleCount && <button type="button" className="secondary" onClick={() => setVisibleCount((n) => n + 24)}>さらに表示（残り {filtered.length - visibleCount}R）</button>}
+          </>
+        )}
       </section>
     </>;
   }
