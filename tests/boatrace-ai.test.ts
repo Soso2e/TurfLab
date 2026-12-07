@@ -299,25 +299,22 @@ describe("競艇番組同期と AI 予想チャットフロー", () => {
         date: "2026-12-07",
         cutoff: "2026-12-07T18:04:00+09:00",
         frozenAt: "2026-12-07T08:52:00Z",
-        mainModel: "B13v3Ex",
+        mainModel: "HydroEns",
         virtualBudgetYen: 100000,
         hasPreCutoffExhibition: true,
         preUsedNoEx: false,
         inputs: {} as never,
         trainingCount: 1637,
         predictions: {
-          B13v2Pre: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
-          B13v2: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
-          B13v2NoEx: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
-          B13: { version: "v1", tickets: ["1-2-3"], top5: [{ combination: "1-2-3", probability: 0.04 }] },
-          B01: { version: "b01", tickets: ["1-2-3", "1-3-2"] },
-          B02: { version: "b02", tickets: ["1-2-3", "1-2-4"] },
-          FIXED123: { version: "f123", tickets: ["1-2-3"] },
-          Hydro: { version: "hydro-guts-pl-v1", tickets: ["1-3-4", "1-4-3"], top5: [{ combination: "1-3-4", probability: 0.096 }] },
+          HydroEns: { version: "hydro-ens-v1", tickets: ["1-3-4", "1-4-3"], top5: [{ combination: "1-3-4", probability: 0.098 }] },
+          Hydro: { version: "hydro-guts-pl-v2", tickets: ["1-3-4", "1-4-3"], top5: [{ combination: "1-3-4", probability: 0.096 }] },
+          B13v3Ex: { version: "b13-v3-ex-v1", tickets: ["1-4-3", "1-3-4"], top5: [{ combination: "1-4-3", probability: 0.072 }] },
         },
       },
     });
 
+    expect(prompt).toContain("HydroEns (本番メイン・アンサンブル)");
+    expect(prompt).toContain("1-3-4(9.8%)");
     expect(prompt).toContain("Hydro (ガッツ・相対ST)");
     expect(prompt).toContain("1-3-4(9.6%)");
   });

@@ -6,7 +6,6 @@ import { b13Distribution, fitB13, topThree } from "./boatrace-b13";
 import {
   B13V2_CONFIG,
   extractB13V2Features,
-  fitB13V2,
   fitB13V2NoEx,
   fitB13V3Ex,
   predictB13V2,
@@ -442,11 +441,12 @@ export function scoreRankAccuracy(
   };
 }
 
-/** 既存モデル群（メイン・仮想運用採用・旧モデル・B11・ベースライン）の標準ベンチマーク定義を返す。 */
+/** 既存モデル群（本番メイン HydroEns・選別採用・候補・旧比較・ベースライン）の標準ベンチマーク定義を返す。 */
 export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
   const noExCache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V2NoEx>>();
   const v3Cache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V3Ex>>();
   const v4Cache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitB13V4>>();
+  const hydroCache = new WeakMap<readonly BenchmarkTrainingSample[], ReturnType<typeof fitHydro>>();
   const getNoEx = (samples: readonly BenchmarkTrainingSample[]) => {
     if (!noExCache.has(samples)) noExCache.set(samples, fitB13V2NoEx(samples));
     return noExCache.get(samples)!;
@@ -459,11 +459,69 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
     if (!v4Cache.has(samples)) v4Cache.set(samples, fitB13V4(samples));
     return v4Cache.get(samples)!;
   };
+  const getHydro = (samples: readonly BenchmarkTrainingSample[]) => {
+    if (!hydroCache.has(samples)) hydroCache.set(samples, fitHydro(samples, getNoEx(samples)));
+    return hydroCache.get(samples)!;
+  };
   return [
     {
-      id: "B13Ens",
-      label: "B13Ens (v3Ex+v4アンサンブル / 仮想運用採用)",
+      id: "HydroEns",
+      label: "HydroEns (v3Ex+Hydroアンサンブル / 本番メイン)",
+      role: "main",
+      fit: (samples) => {
+        const v3 = getV3(samples);
+        const hydro = getHydro(samples);
+        const noEx = getNoEx(samples);
+        return v3 && hydro && noEx ? { v3, hydro, noEx } : null;
+      },
+      predict: (model, race, features) => {
+        const m = model as { v3: NonNullable<ReturnType<typeof fitB13V3Ex>>; hydro: HydroFittedModel; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
+        const d3 = features.hasCompleteExhibition ? predictB13V2(m.v3, features).distribution : predictB13V2(m.noEx, features).distribution;
+        const dh = predictHydro(m.hydro, race, features).distribution;
+        const distribution = ensembleDistributions(d3, dh, 0.5);
+        return { distribution };
+      },
+    },
+    {
+      id: "HydroEns-Sel",
+      label: "HydroEns-Sel (v3Ex+Hydro + 予測しやすさ選別あり)",
       role: "adopted",
+      fit: (samples) => {
+        const v3 = getV3(samples);
+        const hydro = getHydro(samples);
+        const noEx = getNoEx(samples);
+        return v3 && hydro && noEx ? { v3, hydro, noEx } : null;
+      },
+      predict: (model, race, features) => {
+        const m = model as { v3: NonNullable<ReturnType<typeof fitB13V3Ex>>; hydro: HydroFittedModel; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
+        const d3 = features.hasCompleteExhibition ? predictB13V2(m.v3, features).distribution : predictB13V2(m.noEx, features).distribution;
+        const dh = predictHydro(m.hydro, race, features).distribution;
+        const distribution = ensembleDistributions(d3, dh, 0.5);
+        const assessment = computeRacePredictability(race, features, dh, m.hydro.venueStats.venueB1Diff[race.venue] ?? 0);
+        return { distribution, skipped: !assessment.recommended };
+      },
+    },
+    {
+      id: "Hydro",
+      label: "Hydro (ガッツ・展示F相対踏み込み+展開PL / 確率精度基準)",
+      role: "candidate",
+      fit: (samples) => getHydro(samples),
+      predict: (model, race, features) => predictHydro(model as HydroFittedModel, race, features),
+    },
+    {
+      id: "Hydro-Head",
+      label: "Hydro-Head (Hydro + 1着最有力固定Top2)",
+      role: "candidate",
+      fit: (samples) => getHydro(samples),
+      predict: (model, race, features) => {
+        const pred = predictHydro(model as HydroFittedModel, race, features);
+        return { distribution: pred.distribution, tickets: pickHeadFixedTop2(pred.distribution) };
+      },
+    },
+    {
+      id: "B13Ens",
+      label: "B13Ens (旧v3Ex+v4アンサンブル)",
+      role: "legacy",
       fit: (samples) => {
         const v3 = getV3(samples);
         const v4 = getV4(samples);
@@ -480,8 +538,8 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
     },
     {
       id: "B13Ens-Sel",
-      label: "B13Ens-Sel (予測しやすさ選別あり / 仮想運用採用)",
-      role: "adopted",
+      label: "B13Ens-Sel (旧v3Ex+v4 + 予測しやすさ選別あり)",
+      role: "legacy",
       fit: (samples) => {
         const v3 = getV3(samples);
         const v4 = getV4(samples);
@@ -498,33 +556,16 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
       },
     },
     {
-      id: "B13v4-Head",
-      label: "B13v4-Head (v4 + 1着最有力固定Top2 / 仮想運用採用)",
-      role: "adopted",
-      fit: (samples) => getV4(samples),
-      predict: (model, race, features) => {
-        const pred = predictB13V4(model as B13V4FittedModel, race, features);
-        return { distribution: pred.distribution, tickets: pickHeadFixedTop2(pred.distribution) };
-      },
-    },
-    {
-      id: "Hydro",
-      label: "Hydro (ガッツ・展示F相対踏み込み+展開PL)",
-      role: "candidate",
-      fit: (samples) => fitHydro(samples),
-      predict: (model, race, features) => predictHydro(model as HydroFittedModel, race, features),
-    },
-    {
       id: "B13v4",
-      label: "B13v4 (相互作用・展開・段階別PL / 確率分布基準)",
-      role: "candidate",
+      label: "B13v4 (旧展開・段階別PL)",
+      role: "legacy",
       fit: (samples) => getV4(samples),
       predict: (model, race, features) => predictB13V4(model as B13V4FittedModel, race, features),
     },
     {
       id: "B13v3Ex",
-      label: "B13v3Ex (展示傾向・メイン)",
-      role: "main",
+      label: "B13v3Ex (展示傾向・旧メイン)",
+      role: "legacy",
       fit: (samples) => {
         const v3 = getV3(samples);
         const noEx = getNoEx(samples);
@@ -534,27 +575,6 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
         const m = model as { v3: NonNullable<ReturnType<typeof fitB13V3Ex>>; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
         return features.hasCompleteExhibition ? predictB13V2(m.v3, features) : predictB13V2(m.noEx, features);
       },
-    },
-    {
-      id: "B13v2Pre",
-      label: "B13v2Pre (旧メイン)",
-      role: "legacy",
-      fit: (samples) => {
-        const v2 = fitB13V2(samples);
-        const noEx = getNoEx(samples);
-        return v2 && noEx ? { v2, noEx } : null;
-      },
-      predict: (model, _race, features) => {
-        const m = model as { v2: NonNullable<ReturnType<typeof fitB13V2>>; noEx: NonNullable<ReturnType<typeof fitB13V2NoEx>> };
-        return features.hasCompleteExhibition ? predictB13V2(m.v2, features) : predictB13V2(m.noEx, features);
-      },
-    },
-    {
-      id: "B13v2NoEx",
-      label: "B13v2NoEx (展示なし)",
-      role: "legacy",
-      fit: (samples) => getNoEx(samples),
-      predict: (model, _race, features) => predictB13V2(model as NonNullable<ReturnType<typeof fitB13V2NoEx>>, features),
     },
     {
       id: "B13",

@@ -158,18 +158,20 @@ export function buildBoatRacePredictionPrompt(input: {
   if (shadowPrediction) {
     lines.push(`- 凍結時刻: ${jstTime(shadowPrediction.frozenAt)} (学習標本数: ${shadowPrediction.trainingCount}R)`);
     if (shadowPrediction.selection) {
-      lines.push(`- 適性判定 (B13Ens): ${shadowPrediction.selection.recommended ? "購入推奨" : "見送り寄り"} (スコア ${shadowPrediction.selection.score.toFixed(2)}, tier: ${shadowPrediction.selection.tier})${shadowPrediction.selection.reasons.length ? ` — ${shadowPrediction.selection.reasons.join("・")}` : ""}`);
+      lines.push(`- 適性判定 (HydroEns): ${shadowPrediction.selection.recommended ? "購入推奨" : "見送り寄り"} (スコア ${shadowPrediction.selection.score.toFixed(2)}, tier: ${shadowPrediction.selection.tier})${shadowPrediction.selection.reasons.length ? ` — ${shadowPrediction.selection.reasons.join("・")}` : ""}`);
     }
     const formatTop5 = (name: string, model?: { tickets: string[]; top5: { combination: string; probability: number }[] }) => {
       if (!model) return;
       const top = model.top5.map((p) => `${p.combination}(${(p.probability * 100).toFixed(1)}%)`).join(", ");
       lines.push(`- ${name}: 買い目候補 [${model.tickets.join(", ")}] / Top5: ${top}`);
     };
-    formatTop5("B13v3Ex (展示傾向メイン)", shadowPrediction.predictions.B13v3Ex);
-    formatTop5("B13v4 (展開・2着強化)", shadowPrediction.predictions.B13v4);
-    formatTop5("B13Ens (アンサンブル)", shadowPrediction.predictions.B13Ens);
+    formatTop5("HydroEns (本番メイン・アンサンブル)", shadowPrediction.predictions.HydroEns);
     formatTop5("Hydro (ガッツ・相対ST)", shadowPrediction.predictions.Hydro);
-    formatTop5("B13v2Pre (事前モデル)", shadowPrediction.predictions.B13v2Pre);
+    formatTop5("B13v3Ex (展示傾向)", shadowPrediction.predictions.B13v3Ex);
+    if (!shadowPrediction.predictions.HydroEns) {
+      formatTop5("B13Ens (旧アンサンブル)", shadowPrediction.predictions.B13Ens);
+      formatTop5("B13v4 (旧展開・2着強化)", shadowPrediction.predictions.B13v4);
+    }
   } else {
     lines.push("- シャドウモデル予測はまだ凍結されていません（出走表と級別・展示のみで評価してください）。");
   }
@@ -201,7 +203,7 @@ export function buildBoatRacePredictionPrompt(input: {
   lines.push("以下の見出し構成で、簡潔かつ根拠を明確にしたMarkdownレポートを出力してください（JSONではなくMarkdownで回答すること）。");
   lines.push("1. `## レース見解・展開予想`（イン逃げ信頼度・差し/まくり警戒・展示の気配）");
   lines.push("2. `## 各艇評価`（注目艇と軽視する艇の理由）");
-  lines.push("3. `## 数理モデルの解釈`（B13v3Ex / B13v4 / B13Ens / Hydro の見解が一致しているか、割れているか）");
+  lines.push("3. `## 数理モデルの解釈`（HydroEns / Hydro / B13v3Ex の見解が一致しているか、割れているか）");
   lines.push("4. `## 推奨買い目・狙い方`（本線・押さえ・見送り判断と点数）");
 
   return lines.join("\n");

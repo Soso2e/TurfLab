@@ -252,13 +252,15 @@ describe("B13v2 contextual Plackett-Luce shadow", () => {
 
       const frozen = db.prepare("SELECT race_id, body FROM boat_shadow_predictions ORDER BY race_id").all() as { race_id: string; body: string }[];
       expect(frozen).toHaveLength(2);
-      expect(JSON.parse(frozen[0].body)).toMatchObject({ mainModel: "B13v3Ex", hasPreCutoffExhibition: true, preUsedNoEx: false });
+      expect(JSON.parse(frozen[0].body)).toMatchObject({ mainModel: "HydroEns", hasPreCutoffExhibition: true, preUsedNoEx: false });
+      expect(JSON.parse(frozen[0].body).predictions.HydroEns.tickets).toHaveLength(2);
+      expect(JSON.parse(frozen[0].body).predictions.Hydro.tickets).toHaveLength(2);
       expect(JSON.parse(frozen[0].body).predictions.B13v3Ex.tickets).toHaveLength(2);
-      expect(JSON.parse(frozen[0].body).predictions.B13v4.tickets).toHaveLength(2);
-      expect(JSON.parse(frozen[0].body).predictions.B13Ens.tickets).toHaveLength(2);
+      expect(JSON.parse(frozen[0].body).predictions.B13v2Pre).toBeUndefined();
+      expect(JSON.parse(frozen[0].body).predictions.B13v4).toBeUndefined();
+      expect(JSON.parse(frozen[0].body).predictions.B13Ens).toBeUndefined();
       expect(JSON.parse(frozen[0].body).selection).toMatchObject({ tier: expect.any(String), recommended: expect.any(Boolean) });
-      expect(JSON.parse(frozen[0].body).predictions.B13v2Pre.tickets).toHaveLength(2);
-      expect(JSON.parse(frozen[1].body)).toMatchObject({ mainModel: "B13v3Ex", hasPreCutoffExhibition: true, preUsedNoEx: false });
+      expect(JSON.parse(frozen[1].body)).toMatchObject({ mainModel: "HydroEns", hasPreCutoffExhibition: true, preUsedNoEx: false });
 
       const shadowRes = await (await collector.route(new Request(`https://example.test/api/boatrace/shadow?from=${d1}`))).json() as {
         mainModel: string; frozenCount: number; frozenPreExhibitionCount: number;

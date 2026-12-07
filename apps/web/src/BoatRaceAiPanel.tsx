@@ -218,7 +218,7 @@ export function BoatRaceAiPanel({
       {!hasMessages && !isRunning && (
         <div className="boat-ai-empty">
           <p className="boat-muted">
-            公式出走表・最新のスタート展示・TurfLab数理モデル（B13v3Ex / B13v4 / B13Ens / Hydro / B11）をもとに、
+            公式出走表・最新のスタート展示・TurfLab数理モデル（HydroEns / Hydro / B13v3Ex / B11）をもとに、
             ローカルCLIの <strong>Hydrogen</strong> が予想レポートを作成します。回答後はそのままチャットで深掘りできます。
           </p>
           <button
