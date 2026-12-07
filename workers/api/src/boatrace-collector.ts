@@ -19,6 +19,9 @@ import {
   type B13V4FittedModel, type RacePredictabilityAssessment,
 } from "../../../packages/shared/src/boatrace-b13-v4";
 import {
+  fitHydro, HYDRO_VERSION, predictHydro, type HydroFittedModel,
+} from "../../../packages/shared/src/boatrace-hydro";
+import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
   parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
@@ -67,6 +70,7 @@ export interface ShadowPredictionRecord {
     B13v3Ex?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v4?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13Ens?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
+    Hydro?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13v2NoEx: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     B13: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -82,6 +86,7 @@ interface CachedDayModels {
   modelPre: B13V2FittedModel | null;
   modelV3Ex?: B13V2FittedModel | null;
   modelV4?: B13V4FittedModel | null;
+  modelHydro?: HydroFittedModel | null;
   modelFull: B13V2FittedModel | null;
   modelNoEx: B13V2FittedModel | null;
   b13Weights: number[] | null;
@@ -163,7 +168,7 @@ export class BoatCollector {
     const cached = this.sql.exec<{ body: string }>("SELECT body FROM boat_shadow_models WHERE date = ?", date).toArray()[0];
     if (cached) {
       const parsed = JSON.parse(cached.body) as CachedDayModels;
-      if (parsed.modelV4 !== undefined) return parsed;
+      if (parsed.modelV4 !== undefined && parsed.modelHydro !== undefined) return parsed;
     }
     const asOfMs = Date.parse(`${date}T00:00:00+09:00`);
     const rows = this.sql.exec<{ body: string }>(
@@ -196,8 +201,12 @@ export class BoatCollector {
     const modelNoEx = fitB13V2NoEx(
       trainingRaw.map(({ race, order }) => ({ features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
     );
+    const modelHydro = fitHydro(
+      trainingRaw.map(({ race, order }) => ({ race, features: extractB13V2Features(race, { preCutoffExhibitionOnly: true }), order })),
+      modelNoEx,
+    );
     const b13Weights = fitB13(trainingRaw.map((t) => t.order));
-    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelV3Ex, modelV4, modelFull, modelNoEx, b13Weights };
+    const built: CachedDayModels = { date, trainingCount: trainingRaw.length, modelPre, modelV3Ex, modelV4, modelHydro, modelFull, modelNoEx, b13Weights };
     this.sql.exec("INSERT OR REPLACE INTO boat_shadow_models (date, body) VALUES (?, ?)", date, JSON.stringify(built));
     return built;
   }
@@ -229,6 +238,7 @@ export class BoatCollector {
     const predPre = fPre.hasCompleteExhibition ? predictB13V2(models.modelPre, fPre) : predNoEx;
     const predV3Ex = fPre.hasCompleteExhibition && models.modelV3Ex ? predictB13V2(models.modelV3Ex, fPre) : predNoEx;
     const predV4 = models.modelV4 ? predictB13V4(models.modelV4, race, fPre) : predNoEx;
+    const predHydro = models.modelHydro ? predictHydro(models.modelHydro, race, fPre) : predNoEx;
     const predEnsDist = ensembleDistributions(predV3Ex.distribution, predV4.distribution, 0.5);
     const selection = computeRacePredictability(
       race,
@@ -265,6 +275,11 @@ export class BoatCollector {
           top5: predV4.distribution.slice(0, 5),
         },
         B13Ens: { version: B13ENS_VERSION, ...pick(predEnsDist) },
+        Hydro: {
+          version: HYDRO_VERSION,
+          tickets: pickHeadFixedTop2(predHydro.distribution),
+          top5: predHydro.distribution.slice(0, 5),
+        },
         B13v2: { version: B13V2_VERSION, ...pick(predFull.distribution) },
         B13v2NoEx: { version: B13V2_VERSION, ...pick(predNoEx.distribution) },
         B13: { version: "b13-lane-pl-shadow-v1", ...pick(b13Dist) },

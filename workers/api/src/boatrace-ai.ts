@@ -168,6 +168,7 @@ export function buildBoatRacePredictionPrompt(input: {
     formatTop5("B13v3Ex (展示傾向メイン)", shadowPrediction.predictions.B13v3Ex);
     formatTop5("B13v4 (展開・2着強化)", shadowPrediction.predictions.B13v4);
     formatTop5("B13Ens (アンサンブル)", shadowPrediction.predictions.B13Ens);
+    formatTop5("Hydro (ガッツ・相対ST)", shadowPrediction.predictions.Hydro);
     formatTop5("B13v2Pre (事前モデル)", shadowPrediction.predictions.B13v2Pre);
   } else {
     lines.push("- シャドウモデル予測はまだ凍結されていません（出走表と級別・展示のみで評価してください）。");
@@ -200,7 +201,7 @@ export function buildBoatRacePredictionPrompt(input: {
   lines.push("以下の見出し構成で、簡潔かつ根拠を明確にしたMarkdownレポートを出力してください（JSONではなくMarkdownで回答すること）。");
   lines.push("1. `## レース見解・展開予想`（イン逃げ信頼度・差し/まくり警戒・展示の気配）");
   lines.push("2. `## 各艇評価`（注目艇と軽視する艇の理由）");
-  lines.push("3. `## 数理モデルの解釈`（B13v3Ex / B13v4 / B13Ens の見解が一致しているか、割れているか）");
+  lines.push("3. `## 数理モデルの解釈`（B13v3Ex / B13v4 / B13Ens / Hydro の見解が一致しているか、割れているか）");
   lines.push("4. `## 推奨買い目・狙い方`（本線・押さえ・見送り判断と点数）");
 
   return lines.join("\n");

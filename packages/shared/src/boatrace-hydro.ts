@@ -152,9 +152,10 @@ function buildHydroStage3Matrix(feat: B13V2RaceFeatures, guts: readonly HydroGut
 /** 訓練サンプルから Hydro モデルを学習する。 */
 export function fitHydro(
   samples: readonly { race: BoatRecord; features: B13V2RaceFeatures; order: readonly number[] }[],
+  existingNoExModel?: B13V2FittedModel | null,
 ): HydroFittedModel | null {
   if (!samples.length) return null;
-  const noExModel = fitB13V2NoEx(samples.map((s) => ({ features: s.features, order: s.order })));
+  const noExModel = existingNoExModel ?? fitB13V2NoEx(samples.map((s) => ({ features: s.features, order: s.order })));
   if (!noExModel) return null;
 
   const norm = computeNorm(samples.map((s) => s.features));

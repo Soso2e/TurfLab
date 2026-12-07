@@ -105,6 +105,7 @@ type RaceDetail = {
       B13v3Ex?: { tickets: string[]; top5: { combination: string; probability: number }[] };
       B13v4?: { tickets: string[]; top5: { combination: string; probability: number }[] };
       B13Ens?: { tickets: string[]; top5: { combination: string; probability: number }[] };
+      Hydro?: { tickets: string[]; top5: { combination: string; probability: number }[] };
     };
   };
   race: BoatRecord;
@@ -262,6 +263,13 @@ function RacePage({ detail, token, onRefresh }: { detail: RaceDetail; token: str
           B13Ens（アンサンブル・推奨{detail.shadowPrediction.selection?.recommended ? "購入" : "見送り"}
           {detail.shadowPrediction.selection?.reasons.length ? `／${detail.shadowPrediction.selection.reasons.join("・")}` : ""}）：
           {detail.shadowPrediction.predictions.B13Ens.top5.slice(0, 3)
+            .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+      {detail.shadowPrediction?.predictions.Hydro && (
+        <p className="boat-muted">
+          Hydro（ガッツ・相対ST・{jst(detail.shadowPrediction.frozenAt)}凍結）：
+          {detail.shadowPrediction.predictions.Hydro.top5.slice(0, 3)
             .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
         </p>
       )}
