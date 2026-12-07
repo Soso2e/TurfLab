@@ -152,16 +152,16 @@ function TicketList({ tickets }: { tickets: Ticket[] }) {
 
 function RaceCard({ race }: { race: RaceSummary }) {
   const state = { scheduled: "締切前", pending: "未精算", settled: "精算済", result_only: "結果済", missing: "購入記録なし", void: "中止・不成立" }[race.state];
-  return <article className="boat-race-row">
+  return <TurfLink to={`${BASE}/races/${race.id}`} className="boat-race-row boat-race-card-link">
     <div className="boat-race-time">
       <span>{jst(race.cutoff)}</span>
       <small>締切</small>
     </div>
     <div className="boat-race-main">
       <div className="boat-race-head">
-        <TurfLink to={`${BASE}/races/${race.id}`} className="boat-race-link">
+        <span className="boat-race-link">
           <strong>{race.venueName} {race.number}R</strong>
-        </TurfLink>
+        </span>
         <span className="boat-state" data-state={race.state}>{state}</span>
       </div>
       {race.research && <ResearchLine research={race.research} />}
@@ -181,8 +181,9 @@ function RaceCard({ race }: { race: RaceSummary }) {
           {race.issue}
         </p>
       )}
+      <span className="boat-detail-hint">レース詳細を見る →</span>
     </div>
-  </article>;
+  </TurfLink>;
 }
 
 function RacePage({ detail, token, onRefresh }: { detail: RaceDetail; token: string; onRefresh: () => void }) {
@@ -572,6 +573,19 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   const [loaded, setLoaded] = useState<{ key: string; data?: Data; error?: string }>();
   const path = pathname.slice(BASE.length).replace(/\/$/, "") || "/";
   const day = path.match(/^\/races\/(\d{4}-\d{2}-\d{2})$/)?.[1] ?? today();
+  const isRaceList = path === "/" || path === "/races" || /^\/races\/\d{4}-\d{2}-\d{2}$/.test(path);
+  function changeDay(value: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    setVenue(""); setTimeBand("all"); setHideFinished(false);
+    setRaceFilter("all"); setSigmaFilter("all"); setVisibleCount(24);
+    setCollapsedGroups({}); setSyncNotice("");
+    navigateTo(`${BASE}/races/${value}`);
+  }
+  function stepDay(offset: number) {
+    const date = new Date(`${day}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + offset);
+    changeDay(date.toISOString().slice(0, 10));
+  }
   const endpoint = path === "/research" ? `/research?date=${day}` : path === "/" || path === "/races" || /^\/races\/\d{4}-\d{2}-\d{2}$/.test(path)
     ? `/races?date=${day}` : path;
   const dataKey = `${path}:${endpoint}`;
@@ -956,7 +970,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
           </span>
           {status && <div className="boat-collection-actions">
             <button type="button" className="secondary" disabled={syncing} onClick={() => { void syncPrograms(); }}>
-              {syncing ? "番組を取得中..." : "今日の番組を取得"}
+              {syncing ? "番組を取得中..." : `${day === today() ? "今日" : day}の番組を取得`}
             </button>
             <button type="button" className={status.enabled ? "secondary" : "primary"} disabled={busy} onClick={() => { void collect(); }}>
               {status.enabled ? "収集を停止" : "公式収集を開始"}
@@ -966,6 +980,12 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
           {status?.issue && <p className="boat-collection-msg" role="status">{status.issue}</p>}
           {controlError && <p className="boat-collection-msg" role="alert">{controlError}</p>}
         </div>
+        {isRaceList && <div className="toolbar date-toolbar boat-date-toolbar" aria-label="開催日の選択">
+          <button type="button" className="secondary" onClick={() => stepDay(-1)}>← 前日</button>
+          <button type="button" className="secondary" onClick={() => changeDay(today())}>今日</button>
+          <button type="button" className="secondary" onClick={() => stepDay(1)}>翌日 →</button>
+          <label>開催日 <input type="date" aria-label="開催日" value={day} onChange={(event) => changeDay(event.target.value)} /></label>
+        </div>}
         {content}
       </>}
       <footer>
