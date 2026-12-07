@@ -78,17 +78,17 @@ export interface B13V4FittedModel {
   noExModel: B13V2FittedModel;
 }
 
-const S1_BASE_DIM = B13V3EX_FEATURE_NAMES.length; // 31
-const S1_DIM = S1_BASE_DIM + B13V4_STAGE1_EXTRA_NAMES.length; // 37
-const S2_OFFSET_DIM = 12; // s2_lane_2..6 (5) + s2_grade (1) + s2_time_z (1) + s2_ex_course_2..6 (5)
-const S2_TRANS_DIM = 10; // tr_* (10)
-const S2_DIM = S2_OFFSET_DIM + S2_TRANS_DIM; // 22
-const S3_DIM = B13V4_STAGE3_NAMES.length; // 7
+export const S1_BASE_DIM = B13V3EX_FEATURE_NAMES.length; // 31
+export const S1_DIM = S1_BASE_DIM + B13V4_STAGE1_EXTRA_NAMES.length; // 37
+export const S2_OFFSET_DIM = 12; // s2_lane_2..6 (5) + s2_grade (1) + s2_time_z (1) + s2_ex_course_2..6 (5)
+export const S2_TRANS_DIM = 10; // tr_* (10)
+export const S2_DIM = S2_OFFSET_DIM + S2_TRANS_DIM; // 22
+export const S3_DIM = B13V4_STAGE3_NAMES.length; // 7
 
 const WALL2_CONTRAST = [-0.45, -0.45, 0.45, 0.45, 0, 0] as const;
 const C1_WEAK_CONTRAST = [-1.0, 0.35, 0.3, 0.2, 0.15, 0] as const;
 
-function computeVenueStats(
+export function computeVenueStats(
   samples: readonly { race: BoatRecord; order: readonly number[] }[],
 ): B13V4VenueStats {
   let total = 0;
@@ -113,7 +113,7 @@ function computeVenueStats(
   return { globalB1Rate, venueB1Diff };
 }
 
-function buildStage1Matrix(
+export function buildStage1Matrix(
   venue: string,
   feat: B13V2RaceFeatures,
   norm: B13V2NormStats,
@@ -171,7 +171,7 @@ function buildStage1Matrix(
   });
 }
 
-function buildStage2OffsetMatrix(feat: B13V2RaceFeatures): number[][] {
+export function buildStage2OffsetMatrix(feat: B13V2RaceFeatures): number[][] {
   const gPoints = feat.hasAllGrades ? (feat.gradePoints as number[]) : [2.5, 2.5, 2.5, 2.5, 2.5, 2.5];
   const gMean = gPoints.reduce((a, b) => a + b, 0) / 6;
   const courses = feat.exhibitionCourses ?? [1, 2, 3, 4, 5, 6];
@@ -186,7 +186,7 @@ function buildStage2OffsetMatrix(feat: B13V2RaceFeatures): number[][] {
   });
 }
 
-function buildStage3Matrix(feat: B13V2RaceFeatures): number[][] {
+export function buildStage3Matrix(feat: B13V2RaceFeatures): number[][] {
   const gPoints = feat.hasAllGrades ? (feat.gradePoints as number[]) : [2.5, 2.5, 2.5, 2.5, 2.5, 2.5];
   const gMean = gPoints.reduce((a, b) => a + b, 0) / 6;
   return BOATS.map((boat, i) => {
@@ -199,45 +199,45 @@ function buildStage3Matrix(feat: B13V2RaceFeatures): number[][] {
 }
 
 /** 1着艇の展示コース c1 と 2着候補艇の展示コース c2 に対する展開遷移スコアを加算する。 */
-function addTransitionScore(c1: number, c2: number, w2: Float64Array | readonly number[]): number {
+export function addTransitionScore(c1: number, c2: number, w2: Float64Array | readonly number[], offset = S2_OFFSET_DIM): number {
   let s = 0;
   if (c1 === 1) {
-    if (c2 === 2) s += w2[S2_OFFSET_DIM + 0];
-    else if (c2 === 3) s += w2[S2_OFFSET_DIM + 1];
-    else if (c2 === 4) s += w2[S2_OFFSET_DIM + 2];
-    else if (c2 === 5) s += w2[S2_OFFSET_DIM + 3];
+    if (c2 === 2) s += w2[offset + 0];
+    else if (c2 === 3) s += w2[offset + 1];
+    else if (c2 === 4) s += w2[offset + 2];
+    else if (c2 === 5) s += w2[offset + 3];
   } else {
     if (c2 === 1) {
-      if (c1 === 2) s += w2[S2_OFFSET_DIM + 4];
-      else if (c1 === 3) s += w2[S2_OFFSET_DIM + 5];
-      else s += w2[S2_OFFSET_DIM + 6];
+      if (c1 === 2) s += w2[offset + 4];
+      else if (c1 === 3) s += w2[offset + 5];
+      else s += w2[offset + 6];
     }
-    if (c2 === c1 + 1) s += w2[S2_OFFSET_DIM + 7];
-    if (c2 === c1 + 2) s += w2[S2_OFFSET_DIM + 8];
-    if (c1 >= 3 && c2 >= 2 && c2 < c1) s += w2[S2_OFFSET_DIM + 9];
+    if (c2 === c1 + 1) s += w2[offset + 7];
+    if (c2 === c1 + 2) s += w2[offset + 8];
+    if (c1 >= 3 && c2 >= 2 && c2 < c1) s += w2[offset + 9];
   }
   return s;
 }
 
-function addTransitionGrad(c1: number, c2: number, coef: number, g2: Float64Array) {
+export function addTransitionGrad(c1: number, c2: number, coef: number, g2: Float64Array, offset = S2_OFFSET_DIM) {
   if (c1 === 1) {
-    if (c2 === 2) g2[S2_OFFSET_DIM + 0] += coef;
-    else if (c2 === 3) g2[S2_OFFSET_DIM + 1] += coef;
-    else if (c2 === 4) g2[S2_OFFSET_DIM + 2] += coef;
-    else if (c2 === 5) g2[S2_OFFSET_DIM + 3] += coef;
+    if (c2 === 2) g2[offset + 0] += coef;
+    else if (c2 === 3) g2[offset + 1] += coef;
+    else if (c2 === 4) g2[offset + 2] += coef;
+    else if (c2 === 5) g2[offset + 3] += coef;
   } else {
     if (c2 === 1) {
-      if (c1 === 2) g2[S2_OFFSET_DIM + 4] += coef;
-      else if (c1 === 3) g2[S2_OFFSET_DIM + 5] += coef;
-      else g2[S2_OFFSET_DIM + 6] += coef;
+      if (c1 === 2) g2[offset + 4] += coef;
+      else if (c1 === 3) g2[offset + 5] += coef;
+      else g2[offset + 6] += coef;
     }
-    if (c2 === c1 + 1) g2[S2_OFFSET_DIM + 7] += coef;
-    if (c2 === c1 + 2) g2[S2_OFFSET_DIM + 8] += coef;
-    if (c1 >= 3 && c2 >= 2 && c2 < c1) g2[S2_OFFSET_DIM + 9] += coef;
+    if (c2 === c1 + 1) g2[offset + 7] += coef;
+    if (c2 === c1 + 2) g2[offset + 8] += coef;
+    if (c1 >= 3 && c2 >= 2 && c2 < c1) g2[offset + 9] += coef;
   }
 }
 
-function toSparse(mat: number[][]) {
+export function toSparse(mat: number[][]) {
   return mat.map((row) => {
     const idx: number[] = [];
     const val: number[] = [];
@@ -406,22 +406,15 @@ export function fitB13V4(
   };
 }
 
-export function predictB13V4(model: B13V4FittedModel, race: BoatRecord, features: B13V2RaceFeatures) {
-  if (!features.hasCompleteExhibition) {
-    // 展示欠損時は NoEx モデルを使用しつつ、場別イン強度のみ軽く反映するかそのまま NoEx を返す
-    return predictB13V2(model.noExModel, features);
-  }
-
-  const m1 = buildStage1Matrix(race.venue, features, model.norm, model.venueStats);
-  const m2 = buildStage2OffsetMatrix(features);
-  const m3 = buildStage3Matrix(features);
-  const courses = features.exhibitionCourses ?? [1, 2, 3, 4, 5, 6];
-
-  const sc1 = m1.map((row) => row.reduce((s, v, k) => s + v * model.w1[k], 0));
-  const sc2Base = m2.map((row, i) => sc1[i] + row.reduce((s, v, k) => s + v * model.w2[k], 0));
-  const sc3 = m3.map((row, i) => sc1[i] + row.reduce((s, v, k) => s + v * model.w3[k], 0));
-
-  // Stage 1 probabilities
+/** 段階別スコア（sc1, sc2Base, sc3）と2着展開遷移から全120通りの3連単確率分布を生成する。 */
+export function computeThreeStageDistribution(
+  sc1: readonly number[],
+  sc2Base: readonly number[],
+  sc3: readonly number[],
+  courses: readonly (number | null)[],
+  w2: Float64Array | readonly number[],
+  transitionOffset = S2_OFFSET_DIM,
+): { combination: string; probability: number }[] {
   const max1 = Math.max(...sc1);
   const exp1 = sc1.map((s) => Math.exp(s - max1));
   const sum1 = exp1.reduce((a, b) => a + b, 0);
@@ -435,7 +428,7 @@ export function predictB13V4(model: B13V4FittedModel, race: BoatRecord, features
     let max2 = -Infinity;
     for (let j = 0; j < 6; j++) {
       if (j === i1) continue;
-      const val = sc2Base[j] + addTransitionScore(c1, courses[j] ?? j + 1, model.w2);
+      const val = sc2Base[j] + addTransitionScore(c1, courses[j] ?? j + 1, w2, transitionOffset);
       sc2[j] = val;
       if (val > max2) max2 = val;
     }
@@ -475,7 +468,25 @@ export function predictB13V4(model: B13V4FittedModel, race: BoatRecord, features
   }
 
   distribution.sort((a, b) => b.probability - a.probability || a.combination.localeCompare(b.combination));
-  return { distribution };
+  return distribution;
+}
+
+export function predictB13V4(model: B13V4FittedModel, race: BoatRecord, features: B13V2RaceFeatures) {
+  if (!features.hasCompleteExhibition) {
+    // 展示欠損時は NoEx モデルを使用しつつ、場別イン強度のみ軽く反映するかそのまま NoEx を返す
+    return predictB13V2(model.noExModel, features);
+  }
+
+  const m1 = buildStage1Matrix(race.venue, features, model.norm, model.venueStats);
+  const m2 = buildStage2OffsetMatrix(features);
+  const m3 = buildStage3Matrix(features);
+  const courses = features.exhibitionCourses ?? [1, 2, 3, 4, 5, 6];
+
+  const sc1 = m1.map((row) => row.reduce((s, v, k) => s + v * model.w1[k], 0));
+  const sc2Base = m2.map((row, i) => sc1[i] + row.reduce((s, v, k) => s + v * model.w2[k], 0));
+  const sc3 = m3.map((row, i) => sc1[i] + row.reduce((s, v, k) => s + v * model.w3[k], 0));
+
+  return { distribution: computeThreeStageDistribution(sc1, sc2Base, sc3, courses, model.w2) };
 }
 
 /** 1着最有力艇を固定し、その頭の中から確率上位2点を選ぶ（不足時は全体上位2点へフォールバック）。 */
