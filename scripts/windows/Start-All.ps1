@@ -41,6 +41,7 @@ if ($status.storage_mode -ne 'local') {
 }
 Write-Output "[TurfLab] Local Web/API ready: $localUrl"
 & (Join-Path $PSScriptRoot 'Start-GitHubSync.ps1') -DataHome $runtimeHome
+& (Join-Path $PSScriptRoot 'Start-BoatRaceAi.ps1') -DataHome $runtimeHome
 if (Test-Path -LiteralPath (Join-Path $runtimeHome 'local-predictions/enabled')) {
     & (Join-Path $PSScriptRoot 'Start-LocalPredictions.ps1') -DataHome $runtimeHome
 }

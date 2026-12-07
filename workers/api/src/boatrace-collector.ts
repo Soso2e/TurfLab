@@ -23,6 +23,9 @@ import {
   parseProgram, parseResult, parseVenues,
 } from "./boatrace-official";
 import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, type Observation } from "./boatrace-official-collection";
+import {
+  BoatAiService, buildBoatRacePredictionPrompt, DEFAULT_BOAT_AI_MODEL,
+} from "./boatrace-ai";
 
 const MINUTE = 60_000;
 const CYCLE = 30 * MINUTE;
@@ -105,9 +108,11 @@ export class BoatCollector {
     private readonly source: Pick<BoatOfficialSource, "page"> = new BoatOfficialSource(),
   ) {
     this.collection = new BoatOfficialCollection(state.storage.sql, source);
+    this.ai = new BoatAiService(state.storage.sql);
   }
 
   private readonly collection: BoatOfficialCollection;
+  private readonly ai: BoatAiService;
   private historicalSeedDate?: string;
 
   private get sql() {
@@ -151,6 +156,7 @@ export class BoatCollector {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_shadow_models (
       date TEXT PRIMARY KEY, body TEXT NOT NULL
     )`);
+    this.ai.initialize();
   }
 
   private getOrFitDayModels(date: string): CachedDayModels {
@@ -338,6 +344,80 @@ export class BoatCollector {
     race.id, race.date, JSON.stringify(race), cutoff, captureNext, resultNext);
   }
 
+  private async syncVenueProgram(date: string, code: string, name: string): Promise<{ races: number; error: string | null }> {
+    try {
+      const page = await this.source.page(officialUrl("raceindex", date, code));
+      let count = 0;
+      for (const race of parseProgram(page, name)) {
+        count++;
+        const prev = this.row(race.id);
+        const existing = prev ? JSON.parse(prev.body) as BoatRecord : null;
+        const observedAt = new Date();
+        try { this.freezeResearch(race, observedAt); } catch { /* 研究凍結の失敗で収集を止めない */ }
+        try { this.freezeShadowPredictions(race, observedAt); } catch { /* 予測凍結の失敗で収集を止めない */ }
+        if (existing?.freeze || existing?.result) continue;
+        const cutoff = race.cutoff ? Date.parse(race.cutoff) : 0;
+        const issue = cutoff ? (cutoff === prev?.cutoff ? existing?.issue : undefined) : "公式の締切予定時刻が未取得";
+        const captureNext = cutoff === prev?.cutoff ? prev.capture_next : cutoff ? cutoff - FIRST_CAPTURE : 0;
+        const resultNext = existing?.result ? 0
+          : cutoff === prev?.cutoff && prev.result_next > 0 ? prev.result_next
+          : cutoff ? cutoff + RESULT_DELAY : 0;
+        const unchanged = prev?.cutoff === cutoff && JSON.stringify(existing?.entries) === JSON.stringify(race.entries);
+        this.save({
+          ...existing, ...race,
+          program: unchanged && existing ? existing.program : race.program,
+          issue,
+        }, captureNext, resultNext);
+        if (prev && prev.cutoff !== cutoff) this.collection.scheduleChanged(race.id, cutoff, Date.now());
+      }
+      return { races: count, error: null };
+    } catch (err) {
+      return { races: 0, error: `${name}：${message(err)}` };
+    }
+  }
+
+  async syncProgramsForDate(date: string): Promise<{ date: string; venues: string[]; races: number; errors: string[] }> {
+    const indexPage = await this.source.page(officialUrl("index", date));
+    const venues = parseVenues(indexPage);
+    await this.state.storage.put("boat-official-venues-" + date, venues.map(({ code }) => code));
+    const errors: string[] = [];
+    let races = 0;
+    for (let i = 0; i < venues.length; i += 6) {
+      const batch = venues.slice(i, i + 6);
+      const results = await Promise.all(batch.map(({ code, name }) => this.syncVenueProgram(date, code, name)));
+      for (const item of results) {
+        races += item.races;
+        if (item.error) errors.push(item.error);
+      }
+    }
+    this.collection.seed(date, Date.now());
+    return { date, venues: venues.map(({ name }) => name), races, errors };
+  }
+
+  async refreshRaceBeforeInfo(id: string): Promise<boolean> {
+    const row = this.row(id);
+    if (!row) return false;
+    const race = JSON.parse(row.body) as BoatRecord;
+    if (race.result) return false;
+    try {
+      const beforePage = await this.source.page(officialUrl("beforeinfo", race.date, race.venue, race.number));
+      const details = parseBeforeInfoDetails(beforePage);
+      const exhibition: BoatExhibition = {
+        evidence: beforePage.evidence,
+        entries: details.entries,
+        times: details.times,
+        ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
+      };
+      const now = new Date();
+      this.save({ ...race, exhibition }, row.capture_next, row.result_next);
+      try { this.freezeResearch({ ...race, exhibition }, now); } catch { /* 研究凍結は任意 */ }
+      try { this.freezeShadowPredictions({ ...race, exhibition }, now); } catch { /* 予測凍結は任意 */ }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async program(now: number, sync: ProgramSync) {
     if (!sync.pending.length) {
       const page = await this.source.page(officialUrl("index", sync.date));
@@ -347,33 +427,8 @@ export class BoatCollector {
     }
     const venues = sync.pending.splice(0, 6);
     const failed = await Promise.all(venues.map(async ({ code, name }) => {
-      try {
-        const page = await this.source.page(officialUrl("raceindex", sync.date, code));
-        for (const race of parseProgram(page, name)) {
-          const prev = this.row(race.id);
-          const existing = prev ? JSON.parse(prev.body) as BoatRecord : null;
-          const observedAt = new Date();
-          try { this.freezeResearch(race, observedAt); } catch { /* 研究凍結の失敗で収集を止めない */ }
-          try { this.freezeShadowPredictions(race, observedAt); } catch { /* 予測凍結の失敗で収集を止めない */ }
-          if (existing?.freeze || existing?.result) continue;
-          const cutoff = race.cutoff ? Date.parse(race.cutoff) : 0;
-          const issue = cutoff ? (cutoff === prev?.cutoff ? existing?.issue : undefined) : "公式の締切予定時刻が未取得";
-          const captureNext = cutoff === prev?.cutoff ? prev.capture_next : cutoff ? cutoff - FIRST_CAPTURE : 0;
-          const resultNext = existing?.result ? 0
-            : cutoff === prev?.cutoff && prev.result_next > 0 ? prev.result_next
-            : cutoff ? cutoff + RESULT_DELAY : 0;
-          const unchanged = prev?.cutoff === cutoff && JSON.stringify(existing?.entries) === JSON.stringify(race.entries);
-          this.save({
-            ...existing, ...race,
-            program: unchanged && existing ? existing.program : race.program,
-            issue,
-          }, captureNext, resultNext);
-          if (prev && prev.cutoff !== cutoff) this.collection.scheduleChanged(race.id, cutoff, Date.now());
-        }
-        return null;
-      } catch (err) {
-        return `${name}：${message(err)}`;
-      }
+      const res = await this.syncVenueProgram(sync.date, code, name);
+      return res.error;
     }));
     sync.errors.push(...failed.filter((error) => error !== null));
     sync.next = sync.pending.length ? now + 5000 : sync.errors.length ? now + 5 * MINUTE : cycleStart(now) + CYCLE;
@@ -680,6 +735,114 @@ export class BoatCollector {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\/boatrace\/?/, "");
     this.initialize();
+    if (path === "programs/sync" && request.method === "POST") {
+      const date = url.searchParams.get("date") ?? japanDate();
+      if (!DATE_PATTERN.test(date)) return json({ error: "開催日が不正です" }, 400);
+      const summary = await this.syncProgramsForDate(date);
+      return json(summary);
+    }
+    if (path === "ai-jobs/claim" && request.method === "POST") {
+      const claimed = this.ai.claimNextJob();
+      return json(claimed ? { job: claimed.job, conversationId: claimed.conversationId } : { job: null });
+    }
+    const completeMatch = path.match(/^ai-jobs\/([0-9a-f-]+)\/complete$/i);
+    if (completeMatch && request.method === "POST") {
+      let body: { status?: string; response?: string; conversationId?: string | null; model?: string; error?: string };
+      try {
+        body = await request.json() as typeof body;
+      } catch {
+        return json({ error: "リクエストJSONが不正です" }, 400);
+      }
+      if (body.status !== "completed" && body.status !== "failed") {
+        return json({ error: "status は completed または failed を指定してください" }, 400);
+      }
+      const updated = this.ai.completeJob(completeMatch[1], {
+        status: body.status,
+        response: body.response,
+        conversationId: body.conversationId ?? null,
+        model: body.model,
+        error: body.error,
+      });
+      if (!updated) return json({ error: "ジョブが見つかりません" }, 404);
+      return json({ job: updated });
+    }
+    const aiChatMatch = path.match(/^races\/([^/]+)\/ai-chat$/);
+    if (aiChatMatch && ID_PATTERN.test(aiChatMatch[1])) {
+      const raceId = aiChatMatch[1];
+      const row = this.row(raceId);
+      if (!row) return json({ error: "レース記録が見つかりません" }, 404);
+      if (request.method === "GET") {
+        return json(this.ai.getChat(raceId));
+      }
+      if (request.method === "DELETE") {
+        this.ai.resetChat(raceId);
+        return json({ ok: true });
+      }
+      if (request.method === "POST") {
+        let body: { mode?: string; message?: string; model?: string; refreshBeforePredict?: boolean };
+        try {
+          body = await request.json() as typeof body;
+        } catch {
+          return json({ error: "リクエストJSONが不正です" }, 400);
+        }
+        const mode = body.mode === "chat" ? "chat" : "predict";
+        const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : DEFAULT_BOAT_AI_MODEL;
+        if (mode === "predict") {
+          if (body.refreshBeforePredict !== false) {
+            await this.refreshRaceBeforeInfo(raceId);
+          }
+          const latestRow = this.row(raceId);
+          if (!latestRow) return json({ error: "レース記録が見つかりません" }, 404);
+          const race = JSON.parse(latestRow.body) as BoatRecord;
+          const storedResearch = this.sql.exec<{ body: string }>(
+            "SELECT body FROM boat_research WHERE race_id = ?", raceId,
+          ).toArray()[0];
+          const research = storedResearch ? JSON.parse(storedResearch.body) as B11ResearchRecord : reconstructB11(race);
+          const storedShadow = this.sql.exec<{ body: string }>(
+            "SELECT body FROM boat_shadow_predictions WHERE race_id = ?", raceId,
+          ).toArray()[0];
+          const shadowPrediction = storedShadow ? JSON.parse(storedShadow.body) as ShadowPredictionRecord : null;
+          const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
+          const prompt = buildBoatRacePredictionPrompt({
+            race,
+            research,
+            exhibitionTendency,
+            shadowPrediction,
+          });
+          const enqueued = this.ai.enqueueJob({
+            raceId,
+            kind: "predict",
+            prompt,
+            displayUserMessage: `Hydrogen (${model}) でAI予想を実行`,
+            model,
+          });
+          return json(enqueued, enqueued.duplicate ? 200 : 202);
+        }
+        const messageText = typeof body.message === "string" ? body.message.trim() : "";
+        if (!messageText) return json({ error: "質問内容を入力してください" }, 400);
+        if (messageText.length > 4000) return json({ error: "質問内容は4000文字以内で入力してください" }, 400);
+        const currentChat = this.ai.getChat(raceId);
+        let prompt = messageText;
+        if (!currentChat.session?.conversationId) {
+          const race = JSON.parse(row.body) as BoatRecord;
+          const storedShadow = this.sql.exec<{ body: string }>(
+            "SELECT body FROM boat_shadow_predictions WHERE race_id = ?", raceId,
+          ).toArray()[0];
+          const shadowPrediction = storedShadow ? JSON.parse(storedShadow.body) as ShadowPredictionRecord : null;
+          const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
+          prompt = `${buildBoatRacePredictionPrompt({ race, exhibitionTendency, shadowPrediction })}\n\n## ユーザーからの追加質問\n${messageText}`;
+        }
+        const enqueued = this.ai.enqueueJob({
+          raceId,
+          kind: "chat",
+          prompt,
+          displayUserMessage: messageText,
+          model,
+        });
+        return json(enqueued, enqueued.duplicate ? 200 : 202);
+      }
+      return json({ error: "許可されていないメソッドです" }, 405);
+    }
     if (path === "collect" && ["POST", "DELETE"].includes(request.method)) {
       const status = await this.status();
       const enabled = request.method === "POST";
