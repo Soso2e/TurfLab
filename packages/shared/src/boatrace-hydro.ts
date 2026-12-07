@@ -26,12 +26,14 @@ import {
   type B13V4VenueStats,
 } from "./boatrace-b13-v4";
 
-export const HYDRO_VERSION = "hydro-guts-pl-v1" as const;
+export const HYDRO_VERSION = "hydro-guts-pl-v2" as const;
 
 export const HYDRO_STAGE1_EXTRA_NAMES = [
   "hydro_guts_shallow",
   "hydro_rel_guts",
   "hydro_guts_outer",
+  "hydro_slow_st_a_grade",
+  "hydro_slow_st_b_grade",
 ] as const;
 
 export const HYDRO_STAGE2_EXTRA_NAMES = [
@@ -39,6 +41,8 @@ export const HYDRO_STAGE2_EXTRA_NAMES = [
   "hydro_s2_rel_guts",
   "hydro_s2_deep_f",
   "hydro_s2_time_rank1",
+  "hydro_s2_slow_st_a_grade",
+  "hydro_s2_slow_st_b_grade",
 ] as const;
 
 export const HYDRO_STAGE3_EXTRA_NAMES = [
@@ -46,6 +50,8 @@ export const HYDRO_STAGE3_EXTRA_NAMES = [
   "hydro_s3_rel_guts",
   "hydro_s3_deep_f",
   "hydro_s3_time_rank1",
+  "hydro_s3_slow_st_a_grade",
+  "hydro_s3_slow_st_b_grade",
 ] as const;
 
 export interface HydroGutsSignal {
@@ -54,6 +60,8 @@ export interface HydroGutsSignal {
   relativeGuts: number;
   gutsOuter: number;
   timeRank1: number;
+  slowStAGrade: number;
+  slowStBGrade: number;
 }
 
 export interface HydroFittedModel {
@@ -82,6 +90,7 @@ export function computeHydroGutsSignals(feat: B13V2RaceFeatures): HydroGutsSigna
   const sts = feat.exhibitionSTs ?? [null, null, null, null, null, null];
   const courses = feat.exhibitionCourses ?? [1, 2, 3, 4, 5, 6];
   const ranks = feat.timeRanks ?? [null, null, null, null, null, null];
+  const grades = feat.hasAllGrades ? (feat.gradePoints as number[]) : [2.5, 2.5, 2.5, 2.5, 2.5, 2.5];
 
   const validSts = sts.filter((s): s is number => s !== null && Number.isFinite(s));
   const totalSt = validSts.reduce((a, b) => a + b, 0);
@@ -103,8 +112,11 @@ export function computeHydroGutsSignals(feat: B13V2RaceFeatures): HydroGutsSigna
     const course = courses[i] ?? boat;
     const gutsOuter = course >= 4 ? relativeGuts : 0;
     const timeRank1 = ranks[i] === 1 ? 1 : 0;
+    const isSlowSt = mySt !== null && Number.isFinite(mySt) && mySt >= 0.20;
+    const slowStAGrade = isSlowSt && grades[i] >= 3 ? 1 : 0;
+    const slowStBGrade = isSlowSt && grades[i] <= 2 ? 1 : 0;
 
-    return { shallowF, deepF, relativeGuts, gutsOuter, timeRank1 };
+    return { shallowF, deepF, relativeGuts, gutsOuter, timeRank1, slowStAGrade, slowStBGrade };
   });
 }
 
@@ -121,6 +133,8 @@ function buildHydroStage1Matrix(
     guts[i].shallowF,
     guts[i].relativeGuts,
     guts[i].gutsOuter,
+    guts[i].slowStAGrade,
+    guts[i].slowStBGrade,
   ]);
 }
 
@@ -134,6 +148,8 @@ function buildHydroStage2OffsetMatrix(feat: B13V2RaceFeatures, guts: readonly Hy
     out[S2_DIM + 1] = guts[i].relativeGuts;
     out[S2_DIM + 2] = guts[i].deepF;
     out[S2_DIM + 3] = guts[i].timeRank1;
+    out[S2_DIM + 4] = guts[i].slowStAGrade;
+    out[S2_DIM + 5] = guts[i].slowStBGrade;
     return out;
   });
 }
@@ -146,6 +162,8 @@ function buildHydroStage3Matrix(feat: B13V2RaceFeatures, guts: readonly HydroGut
     guts[i].relativeGuts,
     guts[i].deepF,
     guts[i].timeRank1,
+    guts[i].slowStAGrade,
+    guts[i].slowStBGrade,
   ]);
 }
 
