@@ -22,6 +22,7 @@ import {
   predictB13V4,
   type B13V4FittedModel,
 } from "./boatrace-b13-v4";
+import { fitHydro, predictHydro, type HydroFittedModel } from "./boatrace-hydro";
 
 export interface RawBackfillRace {
   id: string;
@@ -505,6 +506,13 @@ export function getStandardBenchmarkModels(): BenchmarkModelSpec[] {
         const pred = predictB13V4(model as B13V4FittedModel, race, features);
         return { distribution: pred.distribution, tickets: pickHeadFixedTop2(pred.distribution) };
       },
+    },
+    {
+      id: "Hydro",
+      label: "Hydro (ガッツ・展示F相対踏み込み+展開PL)",
+      role: "candidate",
+      fit: (samples) => fitHydro(samples),
+      predict: (model, race, features) => predictHydro(model as HydroFittedModel, race, features),
     },
     {
       id: "B13v4",
