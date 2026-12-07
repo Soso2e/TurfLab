@@ -2,6 +2,7 @@ import type { BoatRecord } from "../../../packages/shared/src/boatrace";
 import type { B11ResearchRecord } from "../../../packages/shared/src/boatrace-b11";
 import type { ExhibitionTendency } from "../../../packages/shared/src/boatrace-b13-v2";
 import type { ShadowPredictionRecord } from "./boatrace-collector";
+import type { RacelistEntry } from "./boatrace-official";
 
 export const DEFAULT_BOAT_AI_MODEL = "gemini-4-hydrogen-medium";
 const STALE_JOB_MS = 10 * 60_000;
@@ -80,13 +81,21 @@ function jstTime(iso: string | null | undefined): string {
   }) + " JST";
 }
 
+function fmtRate(win: number | null | undefined, r2: number | null | undefined, r3: number | null | undefined): string {
+  const w = win !== null && win !== undefined ? win.toFixed(2) : "—";
+  const p2 = r2 !== null && r2 !== undefined ? r2.toFixed(1) : "—";
+  const p3 = r3 !== null && r3 !== undefined ? r3.toFixed(1) : "—";
+  return `${w} (${p2}%/${p3}%)`;
+}
+
 export function buildBoatRacePredictionPrompt(input: {
   race: BoatRecord;
   research?: B11ResearchRecord | null;
   exhibitionTendency?: ExhibitionTendency | null;
   shadowPrediction?: ShadowPredictionRecord | null;
+  racelist?: readonly RacelistEntry[] | null;
 }): string {
-  const { race, research, exhibitionTendency, shadowPrediction } = input;
+  const { race, research, exhibitionTendency, shadowPrediction, racelist } = input;
   const entries = race.freeze?.entries ?? race.entries;
   const lines: string[] = [];
 
@@ -115,6 +124,25 @@ export function buildBoatRacePredictionPrompt(input: {
     );
   }
   lines.push("");
+
+  if (racelist && racelist.length > 0) {
+    lines.push("## 出走表詳細（勝率・平均ST・モーター）");
+    lines.push("| 艇 | 選手名 | F/L | 平均ST | 全国勝率(2連/3連) | 当地勝率(2連/3連) | モーター(2連/3連) |");
+    lines.push("|---:|---|---|---:|---|---|---|");
+    for (const entry of entries) {
+      const rl = racelist.find((r) => r.boat === entry.boat);
+      if (!rl) continue;
+      const fl = `${rl.flyingCount !== null ? `F${rl.flyingCount}` : "F—"}/${rl.lateCount !== null ? `L${rl.lateCount}` : "L—"}`;
+      const avgSt = rl.avgSt !== null ? rl.avgSt.toFixed(2) : "—";
+      const nat = fmtRate(rl.nationalWinRate, rl.national2Rate, rl.national3Rate);
+      const loc = fmtRate(rl.localWinRate, rl.local2Rate, rl.local3Rate);
+      const motNo = rl.motorNo !== null ? `${rl.motorNo}号` : "—";
+      const mot2 = rl.motor2Rate !== null ? `${rl.motor2Rate.toFixed(1)}%` : "—";
+      const mot3 = rl.motor3Rate !== null ? `${rl.motor3Rate.toFixed(1)}%` : "—";
+      lines.push(`| ${entry.boat} | ${rl.name || entry.name || "未取得"} | ${fl} | ${avgSt} | ${nat} | ${loc} | ${motNo} (${mot2}/${mot3}) |`);
+    }
+    lines.push("");
+  }
 
   if (exhibitionTendency && exhibitionTendency.scenario !== "unavailable") {
     lines.push("## 展示傾向シグナル");
@@ -163,6 +191,11 @@ export function buildBoatRacePredictionPrompt(input: {
     lines.push("");
   }
 
+  lines.push("## 分析の着眼点");
+  lines.push("- **当地成績（当地勝率・当地3連率）**: 全国勝率だけでなく当地成績が突出している「当地巧者」は、展示タイムが平凡でも連対・3着に浮上しやすい。");
+  lines.push("- **平均STとモーター3連率**: 外枠でも平均STが早くモーター3連率（例: 45〜50%超）が高い艇は、2・3着の穴（紐）として積極的に評価する。");
+  lines.push("- **展示Fと本番のギャップ**: 1号艇が展示でFを出している場合は本番でスタートを控えるリスクに留意しつつ、場特性（イン有利水面等）も踏まえて頭固定か相手探しを見極める。");
+  lines.push("");
   lines.push("## 出力フォーマット指示");
   lines.push("以下の見出し構成で、簡潔かつ根拠を明確にしたMarkdownレポートを出力してください（JSONではなくMarkdownで回答すること）。");
   lines.push("1. `## レース見解・展開予想`（イン逃げ信頼度・差し/まくり警戒・展示の気配）");
