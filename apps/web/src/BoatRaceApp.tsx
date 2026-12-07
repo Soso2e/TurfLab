@@ -9,6 +9,7 @@ import { type ExhibitionTendency } from "../../../packages/shared/src/boatrace-b
 import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
+import { BoatRaceAiPanel } from "./BoatRaceAiPanel";
 import {
   filterAndSortBoatRaces,
   formatJstTime,
@@ -184,7 +185,7 @@ function RaceCard({ race }: { race: RaceSummary }) {
   </article>;
 }
 
-function RacePage({ detail }: { detail: RaceDetail }) {
+function RacePage({ detail, token, onRefresh }: { detail: RaceDetail; token: string; onRefresh: () => void }) {
   const { race, settlements, revisions } = detail;
   const { freeze, result } = race;
   const entries = freeze?.entries ?? race.entries;
@@ -231,6 +232,7 @@ function RacePage({ detail }: { detail: RaceDetail }) {
       </table></div>
       {freeze?.entries.some((entry) => entry.exhibitionF === null) && <p className="boat-muted boat-note">展示F未取得の艇は級別補正なし。</p>}
     </section>
+    <BoatRaceAiPanel raceId={race.id} token={token} onPredicted={onRefresh} />
     {detail.exhibitionTendency && detail.exhibitionTendency.scenario !== "unavailable" && <section className="panel">
       <div className="section-heading">
         <h2>展示傾向・展開予想</h2>
@@ -554,7 +556,9 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   const [loginError, setLoginError] = useState("");
   const [status, setStatus] = useState<CollectorStatus>();
   const [controlError, setControlError] = useState("");
+  const [syncNotice, setSyncNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [venue, setVenue] = useState("");
   const [viewMode, setViewMode] = useState<BoatRaceViewMode>("venue");
   const [timeBand, setTimeBand] = useState<BoatRaceTimeBand>("all");
@@ -627,10 +631,27 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
     finally { setBusy(false); }
   }
 
+  async function syncPrograms() {
+    setSyncing(true); setControlError(""); setSyncNotice("");
+    try {
+      const res = await api<{ date: string; venues: string[]; races: number; errors: string[] }>(
+        `/programs/sync?date=${day}`,
+        token,
+        "POST",
+      );
+      setSyncNotice(`${res.date} の番組を取得しました（${res.venues.length}場・${res.races}R）${res.errors.length ? ` ※一部エラー: ${res.errors.length}場` : ""}`);
+      setRefresh((n) => n + 1);
+    } catch (err) {
+      setControlError((err as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   let content: ReactNode;
   if (loadError) content = <p className="alert" role="alert">{loadError}</p>;
   else if (!data) content = <section className="panel boat-loading" role="status"><p className="boat-muted">競艇データを取得中…</p></section>;
-  else if ("race" in data) content = <RacePage detail={data} />;
+  else if ("race" in data) content = <RacePage detail={data} token={token} onRefresh={() => setRefresh((n) => n + 1)} />;
   else if ("forward" in data) content = <ResearchView data={data} />;
   else if ("totals" in data) content = <StatsPage stats={data} />;
   else if ("days" in data) content = <>
@@ -933,9 +954,15 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
             公式データ {status ? status.enabled ? "自動収集中" : "自動収集停止中" : "状態確認中"}
             {status?.lastRun && ` ／ 最終巡回 ${jst(status.lastRun)} JST`}
           </span>
-          {status && <button type="button" className={status.enabled ? "secondary" : "primary"} disabled={busy} onClick={() => { void collect(); }}>
-            {status.enabled ? "収集を停止" : "公式収集を開始"}
-          </button>}
+          {status && <div className="boat-collection-actions">
+            <button type="button" className="secondary" disabled={syncing} onClick={() => { void syncPrograms(); }}>
+              {syncing ? "番組を取得中..." : "今日の番組を取得"}
+            </button>
+            <button type="button" className={status.enabled ? "secondary" : "primary"} disabled={busy} onClick={() => { void collect(); }}>
+              {status.enabled ? "収集を停止" : "公式収集を開始"}
+            </button>
+          </div>}
+          {syncNotice && <p className="boat-collection-msg" role="status">{syncNotice}</p>}
           {status?.issue && <p className="boat-collection-msg" role="status">{status.issue}</p>}
           {controlError && <p className="boat-collection-msg" role="alert">{controlError}</p>}
         </div>
