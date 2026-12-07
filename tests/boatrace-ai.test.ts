@@ -280,4 +280,45 @@ describe("競艇番組同期と AI 予想チャットフロー", () => {
     expect(prompt).toContain("## 分析の着眼点");
     expect(prompt).toContain("当地巧者");
   });
+
+  it("buildBoatRacePredictionPrompt は shadowPrediction に Hydro があれば数理モデル欄に含める", () => {
+    const prompt = buildBoatRacePredictionPrompt({
+      race: {
+        id: "2026-12-07-24-7",
+        date: "2026-12-07",
+        venue: "24",
+        venueName: "大村",
+        number: 7,
+        cutoff: "2026-12-07T18:04:00+09:00",
+        entries: [{ boat: 1, name: "前田 翔", grade_original: "A1" }],
+        program: { url: "https://example.com", fetchedAt: "2026-12-07T08:00:00+09:00" },
+      },
+      shadowPrediction: {
+        schemaVersion: "b13-context-pl-shadow-v2",
+        raceId: "2026-12-07-24-7",
+        date: "2026-12-07",
+        cutoff: "2026-12-07T18:04:00+09:00",
+        frozenAt: "2026-12-07T08:52:00Z",
+        mainModel: "B13v3Ex",
+        virtualBudgetYen: 100000,
+        hasPreCutoffExhibition: true,
+        preUsedNoEx: false,
+        inputs: {} as never,
+        trainingCount: 1637,
+        predictions: {
+          B13v2Pre: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
+          B13v2: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
+          B13v2NoEx: { version: "v2", tickets: ["1-4-3"], top5: [{ combination: "1-4-3", probability: 0.06 }] },
+          B13: { version: "v1", tickets: ["1-2-3"], top5: [{ combination: "1-2-3", probability: 0.04 }] },
+          B01: { version: "b01", tickets: ["1-2-3", "1-3-2"] },
+          B02: { version: "b02", tickets: ["1-2-3", "1-2-4"] },
+          FIXED123: { version: "f123", tickets: ["1-2-3"] },
+          Hydro: { version: "hydro-guts-pl-v1", tickets: ["1-3-4", "1-4-3"], top5: [{ combination: "1-3-4", probability: 0.096 }] },
+        },
+      },
+    });
+
+    expect(prompt).toContain("Hydro (ガッツ・相対ST)");
+    expect(prompt).toContain("1-3-4(9.6%)");
+  });
 });
