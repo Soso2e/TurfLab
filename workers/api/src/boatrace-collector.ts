@@ -168,7 +168,7 @@ export class BoatCollector {
     const cached = this.sql.exec<{ body: string }>("SELECT body FROM boat_shadow_models WHERE date = ?", date).toArray()[0];
     if (cached) {
       const parsed = JSON.parse(cached.body) as CachedDayModels;
-      if (parsed.modelV4 !== undefined && parsed.modelHydro !== undefined) return parsed;
+      if (parsed.modelV4 !== undefined && parsed.modelHydro?.version === HYDRO_VERSION) return parsed;
     }
     const asOfMs = Date.parse(`${date}T00:00:00+09:00`);
     const rows = this.sql.exec<{ body: string }>(
