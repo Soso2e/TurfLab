@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
+import { buildBoatRacePredictionPrompt } from "../workers/api/src/boatrace-ai";
 import { buildHydrogenArgs, parseHydrogenStream } from "../scripts/boatrace-ai-runner";
 
 function createTestState() {
@@ -209,5 +210,74 @@ describe("競艇番組同期と AI 予想チャットフロー", () => {
     } finally {
       database.close();
     }
+  });
+
+  it("buildBoatRacePredictionPrompt は出走表詳細（当地勝率・平均ST・モーター3連率）と分析の着眼点を含める", () => {
+    const prompt = buildBoatRacePredictionPrompt({
+      race: {
+        id: "2026-12-07-24-1",
+        date: "2026-12-07",
+        venue: "24",
+        venueName: "大村",
+        number: 1,
+        cutoff: "2026-12-07T15:16:00+09:00",
+        entries: [
+          { boat: 1, name: "岡 暢祐", grade_original: "B1" },
+          { boat: 3, name: "浦田 信義", grade_original: "B1" },
+          { boat: 5, name: "神田 達也", grade_original: "B1" },
+        ],
+        program: { url: "https://example.com", fetchedAt: "2026-12-07T08:00:00+09:00" },
+      },
+      racelist: [
+        {
+          boat: 3,
+          racerId: "3226",
+          name: "浦田 信義",
+          grade: "B1",
+          flyingCount: 0,
+          lateCount: 0,
+          avgSt: 0.19,
+          nationalWinRate: 4.79,
+          national2Rate: 26.97,
+          national3Rate: 46.07,
+          localWinRate: 5.77,
+          local2Rate: 36.36,
+          local3Rate: 59.09,
+          motorNo: 77,
+          motor2Rate: 32.77,
+          motor3Rate: 47.9,
+          boatNo: 53,
+          boat2Rate: 26.26,
+          boat3Rate: 45.45,
+        },
+        {
+          boat: 5,
+          racerId: "4457",
+          name: "神田 達也",
+          grade: "B1",
+          flyingCount: 0,
+          lateCount: 0,
+          avgSt: 0.16,
+          nationalWinRate: 4.59,
+          national2Rate: 27.59,
+          national3Rate: 43.1,
+          localWinRate: 4.4,
+          local2Rate: 26.67,
+          local3Rate: 33.33,
+          motorNo: 19,
+          motor2Rate: 32.79,
+          motor3Rate: 50.0,
+          boatNo: 39,
+          boat2Rate: 28.85,
+          boat3Rate: 46.15,
+        },
+      ],
+    });
+
+    expect(prompt).toContain("## 出走表詳細（勝率・平均ST・モーター）");
+    expect(prompt).toContain("5.77 (36.4%/59.1%)");
+    expect(prompt).toContain("19号 (32.8%/50.0%)");
+    expect(prompt).toContain("## 分析の着眼点");
+    expect(prompt).toContain("当地巧者");
   });
 });

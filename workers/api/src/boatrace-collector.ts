@@ -20,7 +20,7 @@ import {
 } from "../../../packages/shared/src/boatrace-b13-v4";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
-  parseProgram, parseResult, parseVenues,
+  parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
 import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, type Observation } from "./boatrace-official-collection";
 import {
@@ -392,6 +392,29 @@ export class BoatCollector {
     }
     this.collection.seed(date, Date.now());
     return { date, venues: venues.map(({ name }) => name), races, errors };
+  }
+
+  private async loadRacelistForPrompt(race: BoatRecord): Promise<RacelistEntry[] | null> {
+    const row = this.sql.exec<{ body: string }>(
+      `SELECT body FROM boat_official_observations
+       WHERE id = ? AND kind = 'racelist'
+       ORDER BY CASE WHEN phase = 'pre-cutoff' THEN 0 ELSE 1 END
+       LIMIT 1`,
+      race.id,
+    ).toArray()[0];
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.body) as { entries?: RacelistEntry[] };
+        if (Array.isArray(parsed.entries) && parsed.entries.length > 0) return parsed.entries;
+      } catch { /* フォールバックへ */ }
+    }
+    try {
+      const page = await this.source.page(officialUrl("racelist", race.date, race.venue, race.number));
+      const entries = parseRacelist(page);
+      return entries.length > 0 ? entries : null;
+    } catch {
+      return null;
+    }
   }
 
   async refreshRaceBeforeInfo(id: string): Promise<boolean> {
@@ -803,11 +826,13 @@ export class BoatCollector {
           ).toArray()[0];
           const shadowPrediction = storedShadow ? JSON.parse(storedShadow.body) as ShadowPredictionRecord : null;
           const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
+          const racelist = await this.loadRacelistForPrompt(race);
           const prompt = buildBoatRacePredictionPrompt({
             race,
             research,
             exhibitionTendency,
             shadowPrediction,
+            racelist,
           });
           const enqueued = this.ai.enqueueJob({
             raceId,
@@ -830,7 +855,8 @@ export class BoatCollector {
           ).toArray()[0];
           const shadowPrediction = storedShadow ? JSON.parse(storedShadow.body) as ShadowPredictionRecord : null;
           const exhibitionTendency = analyzeExhibitionTendency(extractB13V2Features(race, { preCutoffExhibitionOnly: false }));
-          prompt = `${buildBoatRacePredictionPrompt({ race, exhibitionTendency, shadowPrediction })}\n\n## ユーザーからの追加質問\n${messageText}`;
+          const racelist = await this.loadRacelistForPrompt(race);
+          prompt = `${buildBoatRacePredictionPrompt({ race, exhibitionTendency, shadowPrediction, racelist })}\n\n## ユーザーからの追加質問\n${messageText}`;
         }
         const enqueued = this.ai.enqueueJob({
           raceId,
