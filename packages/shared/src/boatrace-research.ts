@@ -36,6 +36,7 @@ export interface BoatArchiveInput {
   records: BoatRecord[];
   research?: B11ResearchRecord[];
   revisions?: { raceId: string; result: BoatResult }[];
+  officialObservations?: unknown[];
 }
 
 export interface MergedArchiveResult {

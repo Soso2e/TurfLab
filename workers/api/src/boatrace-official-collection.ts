@@ -1,7 +1,7 @@
-import { BOATS, type BoatExhibition, type BoatRecord, type Evidence } from "../../../packages/shared/src/boatrace";
+import { BOATS, type BoatExhibition, type BoatRecord, type BoatWeather, type Evidence } from "../../../packages/shared/src/boatrace";
 import {
   japanDate, officialUrl, parseBeforeInfoDetails, parsePageCutoff, parseRacelist,
-  type BoatOfficialSource, type RacelistEntry,
+  type BeforeInfoDetails, type BoatOfficialSource, type RacelistEntry,
 } from "./boatrace-official";
 
 const MINUTE = 60_000;
@@ -26,8 +26,23 @@ export type Observation = ObservationBase & (
     entries: BoatExhibition["entries"];
     times: NonNullable<BoatExhibition["times"]>;
     tilts?: NonNullable<BoatExhibition["tilts"]>;
+    weights?: NonNullable<BoatExhibition["weights"]>;
+    adjustedWeights?: NonNullable<BoatExhibition["adjustedWeights"]>;
+    weather?: BoatWeather;
   }
 );
+
+export function toBoatExhibition(evidence: Evidence, details: BeforeInfoDetails): BoatExhibition {
+  return {
+    evidence,
+    entries: details.entries,
+    times: details.times,
+    ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
+    ...(Object.keys(details.weights).length ? { weights: details.weights } : {}),
+    ...(Object.keys(details.adjustedWeights).length ? { adjustedWeights: details.adjustedWeights } : {}),
+    ...(details.weather ? { weather: details.weather } : {}),
+  };
+}
 
 export function exhibitionSize(exhibition: Pick<BoatExhibition, "entries" | "times">) {
   return BOATS.filter((boat) => {
@@ -147,6 +162,9 @@ export class BoatOfficialCollection {
               entries: details.entries,
               times: details.times,
               ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
+              ...(Object.keys(details.weights).length ? { weights: details.weights } : {}),
+              ...(Object.keys(details.adjustedWeights).length ? { adjustedWeights: details.adjustedWeights } : {}),
+              ...(details.weather ? { weather: details.weather } : {}),
             } as const;
           })();
       const quality = raw.kind === "racelist" ? entrySize(raw.entries) : exhibitionSize(raw);
@@ -170,6 +188,9 @@ export class BoatOfficialCollection {
             entries: raw.entries,
             times: raw.times,
             ...(raw.tilts ? { tilts: raw.tilts } : {}),
+            ...(raw.weights ? { weights: raw.weights } : {}),
+            ...(raw.adjustedWeights ? { adjustedWeights: raw.adjustedWeights } : {}),
+            ...(raw.weather ? { weather: raw.weather } : {}),
           });
         }
         this.finish(job, 0, null, job.post_attempts);
