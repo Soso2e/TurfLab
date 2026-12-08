@@ -6,6 +6,7 @@ import {
   BoatOfficialSource,
   officialUrl,
   parseBeforeInfoDetails,
+  parseKimarite,
   parseProgram,
   parseRacelist,
   parseResult,
@@ -25,6 +26,7 @@ export interface BackfillRaceRecord {
   racelist: RacelistEntry[];
   beforeinfo: BeforeInfoDetails | null;
   result: BoatResult | null;
+  kimarite?: string | null;
   fetchedAt: string;
   errors: string[];
 }
@@ -88,6 +90,7 @@ async function collectDay(date: string, source: BoatOfficialSource, concurrency:
     let racelist: RacelistEntry[] = [];
     let beforeinfo: BeforeInfoDetails | null = null;
     let result: BoatResult | null = null;
+    let kimarite: string | null = null;
 
     try {
       const page = await fetchWithRetry(source, officialUrl("racelist", race.date, race.venue, race.number));
@@ -105,6 +108,7 @@ async function collectDay(date: string, source: BoatOfficialSource, concurrency:
     try {
       const page = await fetchWithRetry(source, officialUrl("raceresult", race.date, race.venue, race.number));
       result = parseResult(page);
+      kimarite = parseKimarite(page);
       if (!result) errors.push("result:null");
     } catch (e) {
       errors.push(`result:${String(e)}`);
@@ -120,6 +124,7 @@ async function collectDay(date: string, source: BoatOfficialSource, concurrency:
       racelist,
       beforeinfo,
       result,
+      ...(kimarite ? { kimarite } : {}),
       fetchedAt: new Date().toISOString(),
       errors,
     };

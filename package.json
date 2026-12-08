@@ -29,6 +29,7 @@
     "boatrace:residual": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-residual.ts",
     "boatrace:candidates": "node scripts/run-tool.mjs tsx scripts/boatrace-strategy-candidates-eval.ts",
     "boatrace:causal-research": "node scripts/run-tool.mjs tsx scripts/boatrace-causal-research.ts",
+    "boatrace:generative-research": "node scripts/run-tool.mjs tsx scripts/boatrace-generative-research.ts",
     "c2:status": "node scripts/run-tool.mjs tsx scripts/c2-status.ts",
     "predictions:local": "node scripts/run-tool.mjs tsx scripts/local-predictions.ts",
     "predictions:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Disable-LocalPredictions.ps1",
