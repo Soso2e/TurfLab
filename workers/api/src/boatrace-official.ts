@@ -1,7 +1,7 @@
 import { load } from "cheerio/slim";
 import {
   BOATS, GRADES, BoatDataMissing, type BoatOdds, type BoatRace, type BoatResult,
-  type Evidence, type Exhibition, type Grade,
+  type BoatWeather, type Evidence, type Exhibition, type Grade,
 } from "../../../packages/shared/src/boatrace";
 
 const ROOT = "https://www.boatrace.jp/owpc/pc/race/";
@@ -30,14 +30,7 @@ export interface RacelistEntry {
   boat3Rate: number | null;
 }
 
-export interface BeforeInfoWeather {
-  weather: string | null;
-  temperatureC: number | null;
-  windSpeedM: number | null;
-  windDirection: number | null;
-  waterTemperatureC: number | null;
-  waveCm: number | null;
-}
+export type BeforeInfoWeather = BoatWeather;
 
 export interface BeforeInfoDetails {
   entries: Exhibition[];

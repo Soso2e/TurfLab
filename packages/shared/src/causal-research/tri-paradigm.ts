@@ -464,3 +464,255 @@ export function formatTriParadigmMarkdown(report: TriParadigmReport): string {
   lines.push(`学習済み SimRace-v2 距離重み: \`${JSON.stringify(report.learnedMetricWeights)}\``);
   return lines.join("\n");
 }
+
+export interface ConvergenceProtocol {
+  protocolVersion: string;
+  frozenCutoffDate: string;
+  evaluationStartDate: string;
+  maxDeadlineDate: string;
+  primaryCandidate: string;
+  selectionRules: {
+    mode: CausalPlMode;
+    simRaceV2FixedWeights: SimRaceMetricWeights;
+    highInMinVenueB1Rate: number;
+  };
+  sampleTargets: {
+    interimPurchasedRaces: number;
+    finalPurchasedRaces: number;
+    minPurchasedRacesForFinalJudgment: number;
+  };
+  decisionCriteria: {
+    adopt: {
+      minPurchasedRaces: number;
+      minRoiCiLow: number;
+      minRoiExMax: number;
+      minHalfSplitRoi: number;
+    };
+    reject: {
+      finalMinPurchasedRaces: number;
+      finalFailIfRoiCiLowBelow: number;
+      interimEarlyStopMinPurchasedRaces: number;
+      interimEarlyStopMaxRoiCiHigh: number;
+      interimEarlyStopMaxRoiExMax: number;
+    };
+  };
+}
+
+export type ConvergenceVerdict =
+  | "WAITING_FOR_DATA"
+  | "IN_PROGRESS"
+  | "INTERIM_500R_CONTINUE"
+  | "ADOPT"
+  | "REJECT_EARLY_STOP"
+  | "REJECT"
+  | "INCONCLUSIVE";
+
+export interface ConvergenceEvaluationReport {
+  protocolVersion: string;
+  evaluationStartDate: string;
+  latestEvaluatedDate: string | null;
+  warmupCount: number;
+  evaluatedRaces: number;
+  primaryPurchased: number;
+  interimTarget: number;
+  finalTarget: number;
+  verdict: ConvergenceVerdict;
+  verdictReason: string;
+  metrics: StrategyMetrics[];
+  halfSplits: { firstHalfRoi: number | null; secondHalfRoi: number | null };
+}
+
+/**
+ * 2026-12-09以降の独立した前向き仮想検証を、固定済みプロトコル（重み・選別条件・判定基準）で評価する。
+ * frozenCutoffDate 以前は学習のみに使用し、評価には一切含めない。
+ */
+export function evaluateConvergenceProtocol(
+  allRaces: readonly RichBoatRace[],
+  protocol: ConvergenceProtocol,
+): ConvergenceEvaluationReport {
+  const mode = protocol.selectionRules.mode;
+  const valid = allRaces
+    .filter((r) => r.outcome !== null && r.exhibition !== null && (mode === "base" || r.hasRichRacelist))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.venue.localeCompare(b.venue) || a.number - b.number);
+
+  const profiler = new RacerOnlineProfiler();
+  const trainRaces: { race: RichBoatRace; online: RacerOnlineSnapshot[] }[] = [];
+  const evalByDay = new Map<string, RichBoatRace[]>();
+
+  for (const r of valid) {
+    if (r.date <= protocol.frozenCutoffDate) {
+      trainRaces.push({ race: r, online: profiler.snapshotForRace(r) });
+      profiler.ingestCompletedRace(r);
+    } else if (r.date >= protocol.evaluationStartDate) {
+      const arr = evalByDay.get(r.date) ?? [];
+      arr.push(r);
+      evalByDay.set(r.date, arr);
+    }
+  }
+
+  const evalDays = Array.from(evalByDay.keys()).sort();
+  const initialWarmupCount = trainRaces.length;
+  const strategyNames = [
+    "TriConsensus 3/3 (2/2)",
+    "TriConsensus 3/3 + HighIn",
+    "TriParadigmEns",
+    "HydroEns (prod baseline)",
+  ] as const;
+
+  const recordsByStrat = new Map<string, InternalEvalRec[]>();
+  for (const name of strategyNames) recordsByStrat.set(name, []);
+
+  for (const day of evalDays) {
+    const dayRaces = evalByDay.get(day) ?? [];
+    if (dayRaces.length === 0) continue;
+
+    const causalModel = fitCausalPl(trainRaces, mode, { lr: 0.06, iters: 200, l2: 0.05 });
+    const venueStats = causalModel?.venueStats ?? computeCausalVenueStats(trainRaces.map((t) => t.race));
+    const genModel = fitGenMc(trainRaces, mode, { lr: 0.06, iters: 200, l2: 0.05 });
+    const simV2Index = buildSimRaceV2Index(
+      trainRaces.map((t) => t.race),
+      venueStats,
+      mode,
+      protocol.selectionRules.simRaceV2FixedWeights,
+    );
+    const hydroSamples = trainRaces.map((t) => ({
+      race: t.race.baseRecord,
+      features: extractB13V2Features(t.race.baseRecord, { preCutoffExhibitionOnly: true }),
+      order: t.race.outcome!.order,
+    }));
+    const v3Model = fitB13V3Ex(hydroSamples.map((s) => ({ features: s.features, order: s.order })));
+    const hydroModel = fitHydro(hydroSamples);
+
+    const daySnaps = dayRaces.map((r) => profiler.snapshotForRace(r));
+    for (let i = 0; i < dayRaces.length; i++) {
+      const race = dayRaces[i];
+      const snap = daySnaps[i];
+      const out = race.outcome!;
+      const outcomeKey = `${out.order[0]}-${out.order[1]}-${out.order[2]}`;
+      const feat = extractB13V2Features(race.baseRecord, { preCutoffExhibitionOnly: true });
+      const arrHydro = hydroModel ? predictHydro(hydroModel, race.baseRecord, feat).distribution : [];
+      const arrV3 = v3Model ? predictB13V2(v3Model, feat).distribution : arrHydro;
+      const distHydro = arrayToDist(arrHydro);
+      const distHydroEns = arrayToDist(ensembleDistributions(arrV3, arrHydro, 0.5));
+      const distCausal = causalModel ? predictCausalPl(causalModel, race, snap) : distHydro;
+      const genPred = genModel
+        ? predictGenMc(genModel, race, snap, { nPairs: 40, seed: 1000 + i + day.charCodeAt(9) * 31 })
+        : null;
+      const distGen = genPred ? genPred.distribution : distCausal;
+      const distSim2 = predictSimRaceV2(simV2Index, race, { k: 320 });
+      const distTri = blendDistributions([
+        { dist: distCausal, weight: 0.35 },
+        { dist: distGen, weight: 0.35 },
+        { dist: distSim2, weight: 0.25 },
+        { dist: distHydro, weight: 0.05 },
+      ]);
+
+      const sumHydroEns = summarizeDistribution(distHydroEns);
+      const sumCausal = summarizeDistribution(distCausal);
+      const sumGen = summarizeDistribution(distGen);
+      const sumSim2 = summarizeDistribution(distSim2);
+      const sumTri = summarizeDistribution(distTri);
+
+      const ovCG = top2OverlapCount(sumCausal.top2HeadFixed, sumGen.top2HeadFixed);
+      const ovCS = top2OverlapCount(sumCausal.top2HeadFixed, sumSim2.top2HeadFixed);
+      const ovGS = top2OverlapCount(sumGen.top2HeadFixed, sumSim2.top2HeadFixed);
+      const all3Agree2 = ovCG === 2 && ovCS === 2 && ovGS === 2;
+      const isHighIn = (venueStats.venueB1Rate[race.venue] ?? 0.55) >= protocol.selectionRules.highInMinVenueB1Rate;
+
+      const push = (name: string, dist: TrifectaDistribution, picks: [string, string], purchased: boolean) => {
+        recordsByStrat.get(name)!.push({
+          raceId: race.id,
+          date: race.date,
+          outcomeKey,
+          order: out.order,
+          payout: out.payout,
+          purchased,
+          picks,
+          dist,
+        });
+      };
+
+      push("TriConsensus 3/3 (2/2)", distTri, sumTri.top2HeadFixed, all3Agree2);
+      push("TriConsensus 3/3 + HighIn", distTri, sumTri.top2HeadFixed, all3Agree2 && isHighIn);
+      push("TriParadigmEns", distTri, sumTri.top2HeadFixed, true);
+      push("HydroEns (prod baseline)", distHydroEns, sumHydroEns.top2Simple, true);
+    }
+
+    for (let i = 0; i < dayRaces.length; i++) {
+      trainRaces.push({ race: dayRaces[i], online: daySnaps[i] });
+      profiler.ingestCompletedRace(dayRaces[i]);
+    }
+  }
+
+  const metrics = strategyNames.map((n) => aggregateStrategyMetrics(n, recordsByStrat.get(n)!));
+  const primaryRecords = recordsByStrat.get(protocol.primaryCandidate) ?? recordsByStrat.get("TriConsensus 3/3 (2/2)")!;
+  const primaryMetric = metrics.find((m) => m.name === protocol.primaryCandidate) ?? metrics[0];
+  const boughtPrimary = primaryRecords.filter((r) => r.purchased);
+  const mid = Math.floor(boughtPrimary.length / 2);
+  const firstHalfRoi =
+    mid > 0 ? aggregateStrategyMetrics("h1", boughtPrimary.slice(0, mid)).roi : null;
+  const secondHalfRoi =
+    boughtPrimary.length - mid > 0 ? aggregateStrategyMetrics("h2", boughtPrimary.slice(mid)).roi : null;
+
+  const latestEvaluatedDate = evalDays.length > 0 ? evalDays[evalDays.length - 1] : null;
+  const pCount = primaryMetric.purchased;
+  const interimTarget = protocol.sampleTargets.interimPurchasedRaces;
+  const finalTarget = protocol.sampleTargets.finalPurchasedRaces;
+  const adopt = protocol.decisionCriteria.adopt;
+  const reject = protocol.decisionCriteria.reject;
+
+  let verdict: ConvergenceVerdict = "IN_PROGRESS";
+  let verdictReason = `前向き検証進行中 (${pCount}/${finalTarget}R)`;
+
+  if (primaryRecords.length === 0) {
+    verdict = "WAITING_FOR_DATA";
+    verdictReason = `${protocol.evaluationStartDate} 以降の新規評価データ待機中 (0/${interimTarget}R)`;
+  } else if (pCount >= adopt.minPurchasedRaces) {
+    const splitOk =
+      firstHalfRoi !== null &&
+      secondHalfRoi !== null &&
+      firstHalfRoi >= adopt.minHalfSplitRoi &&
+      secondHalfRoi >= adopt.minHalfSplitRoi;
+    if (primaryMetric.roiCiLow >= adopt.minRoiCiLow && primaryMetric.roiExMax >= adopt.minRoiExMax && splitOk) {
+      verdict = "ADOPT";
+      verdictReason = `採用基準達成 (n=${pCount}R, ROI=${primaryMetric.roi.toFixed(1)}%, 95%CI下限=${primaryMetric.roiCiLow.toFixed(1)}%, 最大除外=${primaryMetric.roiExMax.toFixed(1)}%)`;
+    } else {
+      verdict = "REJECT";
+      verdictReason = `最終サンプル到達も採用基準未達 (n=${pCount}R, ROI=${primaryMetric.roi.toFixed(1)}%, 95%CI=[${primaryMetric.roiCiLow.toFixed(1)}..${primaryMetric.roiCiHigh.toFixed(1)}]) — HydroEns維持・研究終了`;
+    }
+  } else if (latestEvaluatedDate && latestEvaluatedDate >= protocol.maxDeadlineDate) {
+    if (pCount < protocol.sampleTargets.minPurchasedRacesForFinalJudgment) {
+      verdict = "INCONCLUSIVE";
+      verdictReason = `最大打ち切り期限(${protocol.maxDeadlineDate})到達・必要サンプル未達(n=${pCount}R < ${protocol.sampleTargets.minPurchasedRacesForFinalJudgment}R) — 判定不能(HydroEns維持・研究終了)`;
+    } else {
+      verdict = "REJECT";
+      verdictReason = `最大打ち切り期限(${protocol.maxDeadlineDate})到達・採用基準未達(n=${pCount}R, 95%CI下限=${primaryMetric.roiCiLow.toFixed(1)}%) — 棄却(HydroEns維持・研究終了)`;
+    }
+  } else if (pCount >= interimTarget) {
+    if (
+      primaryMetric.roiCiHigh < reject.interimEarlyStopMaxRoiCiHigh &&
+      primaryMetric.roiExMax < reject.interimEarlyStopMaxRoiExMax
+    ) {
+      verdict = "REJECT_EARLY_STOP";
+      verdictReason = `中間500R早期棄却基準に該当 (n=${pCount}R, 95%CI上限=${primaryMetric.roiCiHigh.toFixed(1)}% < ${reject.interimEarlyStopMaxRoiCiHigh}%, 最大除外=${primaryMetric.roiExMax.toFixed(1)}%)`;
+    } else {
+      verdict = "INTERIM_500R_CONTINUE";
+      verdictReason = `中間評価地点(${interimTarget}R)通過・継続 (n=${pCount}/${finalTarget}R, ROI=${primaryMetric.roi.toFixed(1)}%, 95%CI=[${primaryMetric.roiCiLow.toFixed(1)}..${primaryMetric.roiCiHigh.toFixed(1)}])`;
+    }
+  }
+
+  return {
+    protocolVersion: protocol.protocolVersion,
+    evaluationStartDate: protocol.evaluationStartDate,
+    latestEvaluatedDate,
+    warmupCount: initialWarmupCount,
+    evaluatedRaces: primaryRecords.length,
+    primaryPurchased: pCount,
+    interimTarget,
+    finalTarget,
+    verdict,
+    verdictReason,
+    metrics,
+    halfSplits: { firstHalfRoi, secondHalfRoi },
+  };
+}

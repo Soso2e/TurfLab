@@ -71,6 +71,7 @@ export function loadArchiveInputs(dataRoot: string, from = "0000", to = "9999") 
         records: parsed.records ?? [],
         research: parsed.research,
         revisions: parsed.revisions,
+        officialObservations: parsed.officialObservations,
       });
     }
   }

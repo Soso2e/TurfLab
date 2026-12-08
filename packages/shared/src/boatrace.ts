@@ -37,11 +37,23 @@ export interface BoatOdds {
   prices: Record<string, number>;
 }
 
+export interface BoatWeather {
+  weather: string | null;
+  temperatureC: number | null;
+  windSpeedM: number | null;
+  windDirection: number | null;
+  waterTemperatureC: number | null;
+  waveCm: number | null;
+}
+
 export interface BoatExhibition {
   evidence: Evidence | null;
   entries: Exhibition[];
   times?: Partial<Record<number, number>>;
   tilts?: Partial<Record<number, number>>;
+  weights?: Partial<Record<number, number>>;
+  adjustedWeights?: Partial<Record<number, number>>;
+  weather?: BoatWeather;
 }
 
 export interface BoatCapture {
@@ -91,6 +103,7 @@ export interface BoatResult {
   refundBoats: number[];
   courses: Exhibition[];
   finishes: { boat: number; position: string }[];
+  kimarite?: string | null;
 }
 
 export interface BoatRecord extends BoatRace {

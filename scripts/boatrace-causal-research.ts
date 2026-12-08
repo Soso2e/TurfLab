@@ -173,20 +173,43 @@ export function loadRichAndBaseBoatRaces(dataRoot: string): RichBoatRace[] {
     }
   }
 
+  const obsRacelistMap = new Map<string, RawFullBackfillEntry[]>();
+  const obsWeightsMap = new Map<string, Record<string, number>>();
   let archiveRecords: BoatRecord[] = [];
   const boatraceDir = join(dataRoot, "boatrace");
   if (existsSync(boatraceDir)) {
     const { archives, missingDays } = loadArchiveInputs(dataRoot);
     archiveRecords = mergeBoatArchives(archives, missingDays).races;
+    for (const arch of archives) {
+      for (const rawObs of arch.officialObservations ?? []) {
+        if (!rawObs || typeof rawObs !== "object") continue;
+        const obs = rawObs as {
+          raceId?: string;
+          kind?: string;
+          phase?: string;
+          complete?: boolean;
+          entries?: RawFullBackfillEntry[];
+          weights?: Record<string, number>;
+        };
+        if (!obs.raceId || obs.phase !== "pre-cutoff") continue;
+        if (obs.kind === "racelist" && obs.complete && Array.isArray(obs.entries) && !obsRacelistMap.has(obs.raceId)) {
+          obsRacelistMap.set(obs.raceId, obs.entries);
+        }
+        if (obs.kind === "beforeinfo" && obs.weights && !obsWeightsMap.has(obs.raceId)) {
+          obsWeightsMap.set(obs.raceId, obs.weights);
+        }
+      }
+    }
   }
 
   const merged = mergeBackfillAndArchives(backfillRecords, archiveRecords);
 
   return merged.races.map((rec): RichBoatRace => {
     const rawBf = rawBackfillMap.get(rec.id);
+    const obsRacelist = obsRacelistMap.get(rec.id);
     const entries: RichBoatEntry[] = BOATS.map((b) => {
       const baseE = rec.entries.find((e) => e.boat === b);
-      const bfE = rawBf?.racelist?.find((e) => e.boat === b);
+      const bfE = rawBf?.racelist?.find((e) => e.boat === b) ?? obsRacelist?.find((e) => e.boat === b);
       return {
         boat: b,
         racerId: bfE?.racerId ?? null,
@@ -221,7 +244,12 @@ export function loadRichAndBaseBoatRaces(dataRoot: string): RichBoatRace[] {
       cutoff: rec.cutoff,
       hasRichRacelist,
       entries,
-      exhibition: extractExhibitionFromBase(rec, rawBf?.beforeinfo?.weights),
+      exhibition: extractExhibitionFromBase(
+        rec,
+        rawBf?.beforeinfo?.weights ??
+          (rec.exhibition?.weights as Record<string, number> | undefined) ??
+          obsWeightsMap.get(rec.id),
+      ),
       baseRecord: rec,
       outcome: extractOutcome(rec),
     };

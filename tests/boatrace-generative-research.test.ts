@@ -4,12 +4,15 @@ import {
   buildSimRaceV2Index,
   choleskyDecompose,
   computeCausalVenueStats,
+  DEFAULT_SIMV2_RICH_WEIGHTS,
+  evaluateConvergenceProtocol,
   fitGenMc,
   fitStGenerativeModel,
   predictGenMc,
   predictSimRaceV2,
   RacerOnlineProfiler,
   runTriParadigmBenchmark,
+  type ConvergenceProtocol,
   type RichBoatRace,
 } from "../packages/shared/src/causal-research";
 import { parseBeforeInfoWeather, parseKimarite } from "../workers/api/src/boatrace-official";
@@ -219,5 +222,52 @@ describe("generative-mc, sim-race-v2, tri-paradigm, and official weather/kimarit
     const resHtml = `<table><thead><tr><th>決まり手</th></tr></thead><tbody><tr><td>まくり差し</td></tr></tbody></table>`;
     const k = parseKimarite({ html: resHtml, evidence: { url: "https://example.com", fetchedAt: "2026-12-07T00:00:00Z" } });
     expect(k).toBe("まくり差し");
+  });
+
+  it("evaluates convergence protocol strictly on dates >= evaluationStartDate", () => {
+    const races: RichBoatRace[] = [];
+    for (let d = 0; d < 8; d++) {
+      races.push(makeSyntheticRace(d, 1, "24", 1, 2, 3, [0.11, 0.14, 0.15, 0.17, 0.18, 0.2], 950));
+      races.push(makeSyntheticRace(d, 2, "02", 4, 5, 1, [0.19, 0.2, 0.18, 0.1, 0.12, 0.15], 4100));
+    }
+    const baseProto: ConvergenceProtocol = {
+      protocolVersion: "tri-consensus-prospective-v1",
+      frozenCutoffDate: "2026-10-15",
+      evaluationStartDate: "2026-10-16",
+      maxDeadlineDate: "2027-03-31",
+      primaryCandidate: "TriConsensus 3/3 (2/2)",
+      selectionRules: {
+        mode: "rich",
+        simRaceV2FixedWeights: DEFAULT_SIMV2_RICH_WEIGHTS,
+        highInMinVenueB1Rate: 0.58,
+      },
+      sampleTargets: {
+        interimPurchasedRaces: 500,
+        finalPurchasedRaces: 1500,
+        minPurchasedRacesForFinalJudgment: 1000,
+      },
+      decisionCriteria: {
+        adopt: { minPurchasedRaces: 1500, minRoiCiLow: 100, minRoiExMax: 100, minHalfSplitRoi: 100 },
+        reject: {
+          finalMinPurchasedRaces: 1500,
+          finalFailIfRoiCiLowBelow: 100,
+          interimEarlyStopMinPurchasedRaces: 500,
+          interimEarlyStopMaxRoiCiHigh: 95,
+          interimEarlyStopMaxRoiExMax: 85,
+        },
+      },
+    };
+    const rep = evaluateConvergenceProtocol(races, baseProto);
+    expect(rep.warmupCount).toBe(12);
+    expect(rep.evaluatedRaces).toBe(4);
+    expect(rep.verdict).toBe("IN_PROGRESS");
+
+    const waiting = evaluateConvergenceProtocol(races, {
+      ...baseProto,
+      frozenCutoffDate: "2026-12-08",
+      evaluationStartDate: "2026-12-09",
+    });
+    expect(waiting.evaluatedRaces).toBe(0);
+    expect(waiting.verdict).toBe("WAITING_FOR_DATA");
   });
 });

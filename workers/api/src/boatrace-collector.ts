@@ -19,10 +19,12 @@ import {
   fitHydro, HYDRO_ENS_VERSION, HYDRO_VERSION, predictHydro, type HydroFittedModel,
 } from "../../../packages/shared/src/boatrace-hydro";
 import {
-  BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseOdds,
+  BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseKimarite, parseOdds,
   parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
-import { BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, type Observation } from "./boatrace-official-collection";
+import {
+  BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, toBoatExhibition, type Observation,
+} from "./boatrace-official-collection";
 import {
   BoatAiService, buildBoatRacePredictionPrompt, DEFAULT_BOAT_AI_MODEL,
 } from "./boatrace-ai";
@@ -405,12 +407,7 @@ export class BoatCollector {
     try {
       const beforePage = await this.source.page(officialUrl("beforeinfo", race.date, race.venue, race.number));
       const details = parseBeforeInfoDetails(beforePage);
-      const exhibition: BoatExhibition = {
-        evidence: beforePage.evidence,
-        entries: details.entries,
-        times: details.times,
-        ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
-      };
+      const exhibition = toBoatExhibition(beforePage.evidence, details);
       const now = new Date();
       this.save({ ...race, exhibition }, row.capture_next, row.result_next);
       try { this.freezeResearch({ ...race, exhibition }, now); } catch { /* 研究凍結は任意 */ }
@@ -447,15 +444,7 @@ export class BoatCollector {
       if (exacta.status === "rejected") throw exacta.reason;
       if (trifecta.status === "rejected") throw trifecta.reason;
       const exhibition: BoatExhibition = before.status === "fulfilled"
-        ? (() => {
-            const details = parseBeforeInfoDetails(before.value);
-            return {
-              evidence: before.value.evidence,
-              entries: details.entries,
-              times: details.times,
-              ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
-            };
-          })()
+        ? toBoatExhibition(before.value.evidence, parseBeforeInfoDetails(before.value))
         : { evidence: null, entries: [] };
       const now = new Date();
       if (!exhibition.entries.length && now.getTime() < row.cutoff - 50_000)
@@ -504,22 +493,18 @@ export class BoatCollector {
       ]);
       if (resultPage.status === "rejected") throw resultPage.reason;
       if (beforePage.status === "fulfilled" && beforePage.value) {
-        const details = parseBeforeInfoDetails(beforePage.value);
-        race.exhibition = {
-          evidence: beforePage.value.evidence,
-          entries: details.entries,
-          times: details.times,
-          ...(Object.keys(details.tilts).length ? { tilts: details.tilts } : {}),
-        };
+        race.exhibition = toBoatExhibition(beforePage.value.evidence, parseBeforeInfoDetails(beforePage.value));
       }
-      const result = parseResult(resultPage.value);
-      if (!result) throw new BoatDataMissing("公式3連単払戻・返還情報の確定待ち");
+      const parsedResult = parseResult(resultPage.value);
+      if (!parsedResult) throw new BoatDataMissing("公式3連単払戻・返還情報の確定待ち");
+      const kimarite = parseKimarite(resultPage.value);
+      const result = kimarite ? { ...parsedResult, kimarite } : parsedResult;
       const { status, payouts, special, refundBoats, courses, finishes, popularity } = result;
-      const current = JSON.stringify({ status, payouts, special, refundBoats, courses, finishes, popularity });
+      const current = JSON.stringify({ status, payouts, special, refundBoats, courses, finishes, popularity, kimarite: result.kimarite ?? null });
       const previous = race.result;
       const changed = !previous || JSON.stringify({
         status: previous.status, payouts: previous.payouts, special: previous.special, refundBoats: previous.refundBoats,
-        courses: previous.courses, finishes: previous.finishes, popularity: previous.popularity,
+        courses: previous.courses, finishes: previous.finishes, popularity: previous.popularity, kimarite: previous.kimarite ?? null,
       }) !== current;
       if (changed) race.result = result;
       delete race.issue;
