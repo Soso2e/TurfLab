@@ -27,6 +27,7 @@ import {
 } from "./boatrace-b13-v4";
 
 export const HYDRO_VERSION = "hydro-guts-pl-v2" as const;
+export const HYDRO_ENS_VERSION = "hydro-ens-v1" as const;
 
 export const HYDRO_STAGE1_EXTRA_NAMES = [
   "hydro_guts_shallow",
