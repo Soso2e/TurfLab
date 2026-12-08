@@ -30,12 +30,22 @@ export interface RacelistEntry {
   boat3Rate: number | null;
 }
 
+export interface BeforeInfoWeather {
+  weather: string | null;
+  temperatureC: number | null;
+  windSpeedM: number | null;
+  windDirection: number | null;
+  waterTemperatureC: number | null;
+  waveCm: number | null;
+}
+
 export interface BeforeInfoDetails {
   entries: Exhibition[];
   times: Partial<Record<number, number>>;
   tilts: Partial<Record<number, number>>;
   weights: Partial<Record<number, number>>;
   adjustedWeights: Partial<Record<number, number>>;
+  weather?: BeforeInfoWeather;
 }
 
 export function officialUrl(page: PageName, date: string, venue?: string, race?: number) {
@@ -224,6 +234,35 @@ export function parseRacelist(page: Page): RacelistEntry[] {
   return entries.sort((a, b) => a.boat - b.boat);
 }
 
+export function parseBeforeInfoWeather(page: Page): BeforeInfoWeather {
+  const $ = load(page.html);
+  const wRoot = $(".weather1");
+  const parseUnitNum = (selector: string, suffixRe: RegExp): number | null => {
+    const raw = text(wRoot.find(`${selector} .weather1_bodyUnitLabelData`).first().text()).replace(suffixRe, "");
+    return numOrNull(raw);
+  };
+  const weatherText = text(wRoot.find(".is-weather .weather1_bodyUnitLabelTitle").first().text()) || null;
+  const windDirClass = wRoot.find(".is-windDirection .weather1_bodyUnitImage").first().attr("class") ?? "";
+  const windDirMatch = windDirClass.match(/\bis-wind(\d+)\b/);
+  const windDirection = windDirMatch ? Number(windDirMatch[1]) : null;
+  return {
+    weather: weatherText,
+    temperatureC: parseUnitNum(".is-direction", /(?:℃|°C)$/i),
+    windSpeedM: parseUnitNum(".is-wind", /m$/i),
+    windDirection: windDirection !== null && Number.isFinite(windDirection) ? windDirection : null,
+    waterTemperatureC: parseUnitNum(".is-waterTemperature", /(?:℃|°C)$/i),
+    waveCm: parseUnitNum(".is-wave", /cm$/i),
+  };
+}
+
+export function parseKimarite(page: Page): string | null {
+  const $ = load(page.html);
+  const th = $("th").filter((_, el) => text($(el).text()) === "決まり手").first();
+  if (!th.length) return null;
+  const val = text(th.closest("table").find("tbody td").first().text());
+  return val && !/^[-―]+$/.test(val) ? val : null;
+}
+
 export function parseBeforeInfoDetails(page: Page): BeforeInfoDetails {
   const $ = load(page.html);
   const th = $("th").filter((_, el) => $(el).text().normalize("NFKC").replace(/\s+/g, "") === "展示タイム").first();
@@ -260,7 +299,7 @@ export function parseBeforeInfoDetails(page: Page): BeforeInfoDetails {
       if (val !== null) adjustedWeights[boat] = val;
     }
   });
-  return { entries: parseExhibition(page), times, tilts, weights, adjustedWeights };
+  return { entries: parseExhibition(page), times, tilts, weights, adjustedWeights, weather: parseBeforeInfoWeather(page) };
 }
 
 /** Race pages publish the venue-wide deadline row above the active tab. */
