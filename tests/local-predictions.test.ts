@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ import {
 } from "../scripts/local-prediction-worker";
 import { localFiles } from "../scripts/github-bridge";
 import { MemoryRepository } from "../packages/shared/src/repository";
-import { obj, str, type Row } from "../packages/shared/src/domain";
+import { obj, rows, str, type Row } from "../packages/shared/src/domain";
 import {
   confirmMaster,
   previewMaster,
@@ -364,6 +364,7 @@ it("draws research, prediction and result jobs from separate daily budgets", () 
   expect(callBucket("2026-11-11-prerace-abc")).toBe("research");
   expect(callBucket("2026-11-11-abc123-context-v3")).toBe("predict");
   expect(callBucket("2026-11-11-abc123-context-v1")).toBe("predict");
+  expect(callBucket("2026-11-11-abc123-free-v3")).toBe("predict");
   expect(callBucket("2026-11-11-result-abc-2")).toBe("after");
   expect(callBucket("2026-11-11-review-abc")).toBe("after");
 });
@@ -589,20 +590,18 @@ it("builds simulation-vs-actual comparison and publishes local race_reviews", as
   });
 });
 
-it("restricts automatic selection to Kochi/Sonoda (NAR) and Tokyo (JRA) and filters out other tracks", async () => {
-  expect(isAllowedAutoTrack("高知", "NAR")).toBe(true);
-  expect(isAllowedAutoTrack("高知競馬場", "NAR")).toBe(true);
+it("restricts automatic selection strictly to Sonoda (NAR) and filters out other tracks", async () => {
   expect(isAllowedAutoTrack("園田", "NAR")).toBe(true);
   expect(isAllowedAutoTrack("園田競馬場", "NAR")).toBe(true);
-  expect(isAllowedAutoTrack("東京", "JRA")).toBe(true);
-  expect(isAllowedAutoTrack("東京競馬場")).toBe(true);
+  expect(isAllowedAutoTrack("高知", "NAR")).toBe(false);
+  expect(isAllowedAutoTrack("高知競馬場", "NAR")).toBe(false);
+  expect(isAllowedAutoTrack("東京", "JRA")).toBe(false);
+  expect(isAllowedAutoTrack("東京競馬場")).toBe(false);
   expect(isAllowedAutoTrack("大井", "NAR")).toBe(false);
   expect(isAllowedAutoTrack("中山", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("京都", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("阪神", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("高知", "JRA")).toBe(false);
   expect(isAllowedAutoTrack("園田", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("東京", "NAR")).toBe(false);
 
   vi.useFakeTimers({ toFake: ["Date"] });
   const now = new Date("2026-11-24T01:00:00Z");
@@ -647,17 +646,15 @@ it("restricts automatic selection to Kochi/Sonoda (NAR) and Tokyo (JRA) and filt
   await worker.init();
   await worker.tick(now);
 
-  const discoveryPrompt = prompts.find((p) => p.includes("対象競馬場は高知競馬"));
+  const discoveryPrompt = prompts.find((p) => p.includes("対象競馬場は園田競馬"));
   expect(discoveryPrompt).toBeDefined();
-  expect(discoveryPrompt).toContain("園田競馬");
-  expect(discoveryPrompt).toContain("東京競馬場");
 
   const dailyDir = path.join(home, "exchange", "daily", "2026-11-24");
   const files = await readdir(dailyDir);
   expect(files).toHaveLength(1);
   const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
-  expect(report.races).toHaveLength(2);
-  expect(report.races.map((r: { track: string }) => r.track)).toEqual(["高知", "園田"]);
+  expect(report.races).toHaveLength(1);
+  expect(report.races.map((r: { track: string }) => r.track)).toEqual(["園田"]);
   expect(report.limitations.join(" ")).toContain("対象外競馬場を除外");
 });
 
@@ -766,4 +763,165 @@ it("aborts AI invocation with LOCAL_WORKER_PAUSED when isPaused returns true", a
   ).rejects.toThrow("LOCAL_WORKER_PAUSED");
   expect(infer).not.toHaveBeenCalled();
   expect(helperInfer).not.toHaveBeenCalled();
+});
+
+it("imports a locked Core prediction for a Sonoda name-only race in freeMode even when Stage 1 history is blocked", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime("2026-12-09T00:05:00Z");
+  const repo = new MemoryRepository();
+  const home = await mkdtemp(path.join(tmpdir(), "turflab-sonoda-e2e-"));
+  await mkdir(path.join(home, "nar-csv"), { recursive: true });
+  await writeFile(
+    path.join(home, "nar-csv", "sonoda.csv"),
+    [
+      "競馬場,競走年月日,レース番号,枠番,馬番,馬名,騎手名,着順,タイム,上がり3F",
+      "園田,2026/12/02,1,1,1,ソノダワン,吉村智,1,1300,38.5",
+      "園田,2026/12/02,1,2,2,モブア,下原理,2,1304,38.9",
+      "園田,2026/12/03,1,1,1,モブイ,廣瀬航,1,1302,38.7",
+      "園田,2026/12/03,1,2,2,ソノダツー,永井孝,2,1305,39.0",
+    ].join("\n"),
+    "utf8",
+  );
+  const api = async (url: string, body?: unknown) =>
+    obj(await route(repo, new Request("http://local/api" + url, {
+      method: body ? "POST" : "GET",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), new Date().toISOString()));
+  const helperInfer = vi.fn(async (dir: string, prompt: string): Promise<Row> => {
+    await writeFile(path.join(dir, "receipt.json"), JSON.stringify({ finished_at: new Date().toISOString() }));
+    if (prompt.includes("対象競馬場は園田競馬")) {
+      return {
+        races: [{
+          track: "園田",
+          jurisdiction: "NAR",
+          race_name: "園田テスト特別",
+          race_no: 11,
+          race_key_human: "2026-12-09|園田|11R",
+          scheduled_start_at_jst: "2026-12-09T16:05:00+09:00",
+          distance_m: 1400,
+          surface: "ダート",
+          horses: [
+            { horse_number: 1, horse_name: "ソノダワン", jockey: "吉村智洋", draw_number: 1, weight_kg: 56, status: "active", recent_runs: [] },
+            { horse_number: 2, horse_name: "ソノダツー", jockey: "永井孝典", draw_number: 2, weight_kg: 55, status: "active", recent_runs: [] },
+          ],
+          research: {
+            source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_raceDate=2026%2f12%2f09&k_raceNo=11&k_babaCode=27",
+            headcount: 2,
+            weather: "晴",
+            going: "重",
+            selection_reason: "園田特別",
+            limitations: [],
+          },
+        }],
+        limitations: [],
+      };
+    }
+    if (prompt.includes("まず直近1走を全頭調べ")) {
+      return { blocked: true, reason: "直接HTTPS取得が環境ルールで制限" };
+    }
+    return { blocked: true, reason: "skip optional" };
+  });
+  const infer = vi.fn(async (dir: string, prompt: string): Promise<Row> => {
+    await writeFile(path.join(dir, "receipt.json"), JSON.stringify({ finished_at: new Date().toISOString() }));
+    if (!prompt.includes("AI自由予想モード")) return { blocked: true, reason: "skip" };
+    const packs = await readdir(path.join(home, "exchange", "packs", "2026-12-09"));
+    const latestFile = packs.sort().at(-1)!;
+    const pack = obj(JSON.parse(await readFile(path.join(home, "exchange", "packs", "2026-12-09", latestFile), "utf8")).pack);
+    const base = wizardAnswer(pack, new Date().toISOString());
+    return {
+      ...base,
+      limitations: ["配列形式の補足メモ"],
+      free_analysis: "園田自由予想メモ",
+      hit_picks: [{ ticket_type: "quinella", selections_json: [1, 2], amount_yen: 600 }],
+      horse_evaluations: rows(base.horse_evaluations).map((ev) => ({ ...ev, extra_ignored: 1 })),
+    };
+  });
+  const worker = new LocalPredictionWorker(
+    home, api, "", "gpt-6.2-sol", infer, 24, undefined, 10, helperInfer, "gemini-4-hydrogen-medium", 6, true,
+  );
+  await worker.init();
+  for (let i = 0; i < 6; i++) {
+    vi.setSystemTime(Date.parse("2026-12-09T00:05:00Z") + i * 60_000);
+    await worker.tick(new Date());
+  }
+  const packs = await readdir(path.join(home, "exchange", "packs", "2026-12-09"));
+  const latestPack = obj(JSON.parse(await readFile(path.join(home, "exchange", "packs", "2026-12-09", packs.sort().at(-1)!), "utf8")).pack);
+  expect(obj(latestPack.provenance ?? {}).research).toBeUndefined();
+  expect(rows(obj(obj(latestPack.research).jockey_stats).jockeys)).toMatchObject([
+    { jockey: "吉村智洋", at_track: { starts: 1, wins: 1 } },
+    { jockey: "永井孝典", at_track: { starts: 1, wins: 0, top3: 1 } },
+  ]);
+  const dash = await api("/races?date=2026-12-09");
+  expect(rows(dash.races)).toMatchObject([
+    { track_name: "園田", race_number: 11, prediction_status: "locked", missing: [] },
+  ]);
+  expect(await repo.list("predictions")).toEqual([
+    expect.objectContaining({ status: "locked", kind: "morning" }),
+  ]);
+});
+
+it("does not fabricate missing null component scores when importing freeMode answers", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime("2026-12-09T00:05:00Z");
+  const repo = new MemoryRepository();
+  const home = await mkdtemp(path.join(tmpdir(), "turflab-sonoda-null-"));
+  const api = async (url: string, body?: unknown) =>
+    obj(await route(repo, new Request("http://local/api" + url, {
+      method: body ? "POST" : "GET",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), new Date().toISOString()));
+  const helperInfer = vi.fn(async (dir: string, prompt: string): Promise<Row> => {
+    await writeFile(path.join(dir, "receipt.json"), JSON.stringify({ finished_at: new Date().toISOString() }));
+    if (prompt.includes("対象競馬場は園田競馬")) {
+      return {
+        races: [{
+          track: "園田",
+          jurisdiction: "NAR",
+          race_name: "園田欠測テスト",
+          race_no: 10,
+          race_key_human: "2026-12-09|園田|10R",
+          scheduled_start_at_jst: "2026-12-09T15:30:00+09:00",
+          distance_m: 1400,
+          surface: "ダート",
+          horses: [
+            { horse_number: 1, horse_name: "テストア", jockey: "下原理", draw_number: 1, weight_kg: 56, status: "active", recent_runs: [] },
+            { horse_number: 2, horse_name: "テストイ", jockey: "廣瀬航", draw_number: 2, weight_kg: 55, status: "active", recent_runs: [] },
+          ],
+          research: {
+            source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_raceDate=2026%2f12%2f09&k_raceNo=10&k_babaCode=27",
+            headcount: 2,
+            going: "重",
+          },
+        }],
+        limitations: [],
+      };
+    }
+    return { blocked: true, reason: "skip" };
+  });
+  const infer = vi.fn(async (dir: string): Promise<Row> => {
+    await writeFile(path.join(dir, "receipt.json"), JSON.stringify({ finished_at: new Date().toISOString() }));
+    const packs = await readdir(path.join(home, "exchange", "packs", "2026-12-09"));
+    const pack = obj(JSON.parse(await readFile(path.join(home, "exchange", "packs", "2026-12-09", packs.sort().at(-1)!), "utf8")).pack);
+    const base = wizardAnswer(pack, new Date().toISOString());
+    return {
+      ...base,
+      horse_evaluations: rows(base.horse_evaluations).map((ev, idx) =>
+        idx === 0
+          ? { ...ev, components: { ...obj(ev.components), horse_jockey_course: null } }
+          : ev),
+    };
+  });
+  const worker = new LocalPredictionWorker(
+    home, api, "", "gpt-6.2-sol", infer, 24, undefined, 10, helperInfer, "gemini-4-hydrogen-medium", 6, true,
+  );
+  await worker.init();
+  for (let i = 0; i < 6; i++) {
+    vi.setSystemTime(Date.parse("2026-12-09T00:05:00Z") + i * 60_000);
+    await worker.tick(new Date());
+  }
+  expect(await repo.list("predictions")).toHaveLength(0);
+  const dash = await api("/races?date=2026-12-09");
+  expect(rows(dash.races)[0].prediction_status).toBe("missing");
 });

@@ -5,7 +5,7 @@
 // asked only for the fields still missing (typically corner positions, pace
 // and the page source).
 import type { Json, Row } from "../packages/shared/src/domain";
-import { normJockey, JOCKEY_MIN_SAMPLES, type StatRun } from "../packages/shared/src/jockey-stats";
+import { createJockeyMatcher, normJockey, JOCKEY_MIN_SAMPLES, type StatRun } from "../packages/shared/src/jockey-stats";
 import { officialResearchUrl } from "../packages/shared/src/race-research";
 import { RUN_FIELDS, RUNS_PER_HORSE } from "../packages/shared/src/run-record";
 import { normName, type NarRun } from "./nar-csv-stats";
@@ -81,9 +81,13 @@ function record(h: Row, r: NarRun, raceDay: string, sha: string, at: string): Ro
  * starts: the CLI does not look up their leaderboard. */
 export function jockeysCoveredByCsv(csv: NarRun[], track: string, raceDay: string, jockeys: string[]): Set<string> {
   const t = normTrack(track);
-  const counts = new Map<string, number>();
-  for (const r of csv) if (r.track === t && r.date < raceDay) counts.set(normJockey(r.jockey), (counts.get(normJockey(r.jockey)) ?? 0) + 1);
-  return new Set(jockeys.map(normJockey).filter((j) => (counts.get(j) ?? 0) >= JOCKEY_MIN_SAMPLES));
+  const matchesJockey = createJockeyMatcher(jockeys);
+  const past = csv.filter((r) => r.track === t && r.date < raceDay);
+  return new Set(
+    jockeys
+      .map(normJockey)
+      .filter((j) => past.filter((r) => matchesJockey(r.jockey, j)).length >= JOCKEY_MIN_SAMPLES),
+  );
 }
 
 export function statRunsFromCsv(csv: NarRun[], entries: Row[]): StatRun[] {

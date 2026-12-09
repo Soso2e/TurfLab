@@ -82,3 +82,27 @@ it("reads compact times, allowance marks, and start statuses in the official hor
     { finish: null, finish_time_s: null, margin: null },
   ]);
 });
+
+it("matches 3-char truncated CSV jockey names unambiguously and skips ambiguous prefixes", () => {
+  const truncated = parseCsv([
+    "競馬場,競走年月日,レース番号,枠番,馬番,騎手名,着順",
+    "園田,2026/12/01,1,1,1,吉村智,1",
+    "園田,2026/12/02,1,2,2,吉村誠,2",
+    "園田,2026/12/03,1,3,3,永井孝,3",
+    "園田,2026/12/04,1,4,4,山本太,1",
+  ].join("\n"));
+  const { runs } = buildRuns([{ header: truncated[0], rows: truncated.slice(1) }]);
+  const stats = narStats(runs, {
+    track: "園田",
+    date: "2026-12-09",
+    surface: "ダート",
+    distance_m: 1400,
+    jockeys: ["吉村智洋", "永井孝典", "山本太一", "山本太郎"],
+  }, [{ name: "sonoda.csv" }])!;
+  expect(stats.jockeys).toMatchObject([
+    { jockey: "吉村智洋", at_track: { starts: 1, wins: 1 } },
+    { jockey: "永井孝典", at_track: { starts: 1, wins: 0, top3: 1 } },
+    { jockey: "山本太一", at_track: { starts: 0 } },
+    { jockey: "山本太郎", at_track: { starts: 0 } },
+  ]);
+});

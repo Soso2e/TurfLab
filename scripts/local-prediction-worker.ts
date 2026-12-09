@@ -56,6 +56,88 @@ import { evaluateTrackBias } from "./track-bias-evaluation";
 import { fetchNarOfficialResultDocument, saveNarAllResults, scrapeAllNarResultsForDate } from "./keiba-results-scraper";
 import { COMPACT_FACTORS_SUMMARY, loadCompactRules } from "./prompt-rules";
 
+const FORMAL_COMPONENT_KEYS = [
+  "ability",
+  "course",
+  "pace",
+  "going",
+  "draw_weight",
+  "horse_jockey_course",
+] as const;
+
+/** Strips extra free-mode fields so a complete evaluation passes strict bridgeSchema/aiAnswerSchema
+ * without fabricating or filling missing component scores. */
+export function sanitizeFormalAnswer(answer: Row, pack: Row, nowIso: string): Row {
+  const properties = obj(obj(pack.answer_schema ?? {}).properties ?? {});
+  const filtered = Object.fromEntries(
+    Object.entries(answer).filter(([key]) => Object.hasOwn(properties, key)),
+  );
+  if (Array.isArray(filtered.limitations)) {
+    const joined = filtered.limitations
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .join(" / ")
+      .trim();
+    filtered.limitations = joined || "特記事項なし";
+  } else if (typeof filtered.limitations !== "string" || !filtered.limitations.trim()) {
+    filtered.limitations = "特記事項なし";
+  }
+  if (Array.isArray(filtered.horse_evaluations)) {
+    filtered.horse_evaluations = rows(filtered.horse_evaluations).map((ev) => {
+      const comps = obj(ev.components ?? {});
+      const cleanComps = Object.fromEntries(
+        FORMAL_COMPONENT_KEYS
+          .filter((k) => Object.hasOwn(comps, k))
+          .map((k) => [k, comps[k]]),
+      );
+      return {
+        ...(ev.horse_number !== undefined ? { horse_number: ev.horse_number } : {}),
+        ...(ev.horse_name !== undefined ? { horse_name: ev.horse_name } : {}),
+        components: cleanComps,
+        ...(ev.course_fit !== undefined ? { course_fit: ev.course_fit } : {}),
+        ...(ev.jockey_fit !== undefined ? { jockey_fit: ev.jockey_fit } : {}),
+        ...(ev.expected_position !== undefined ? { expected_position: ev.expected_position } : {}),
+        ...(ev.rationale !== undefined ? { rationale: ev.rationale } : {}),
+      };
+    });
+  }
+  if (Array.isArray(filtered.scenarios)) {
+    filtered.scenarios = rows(filtered.scenarios).map((sc) => ({
+      ...(sc.pace !== undefined ? { pace: sc.pace } : {}),
+      ...(sc.analysis !== undefined ? { analysis: sc.analysis } : {}),
+      ...(Array.isArray(sc.lineup)
+        ? {
+            lineup: rows(sc.lineup).map((item) => ({
+              ...(item.horse_number !== undefined ? { horse_number: item.horse_number } : {}),
+              ...(item.horse_name !== undefined ? { horse_name: item.horse_name } : {}),
+              ...(item.position !== undefined ? { position: item.position } : {}),
+              ...(item.advantage !== undefined ? { advantage: item.advantage } : {}),
+            })),
+          }
+        : {}),
+    }));
+  }
+  if (Array.isArray(filtered.recommendations)) {
+    filtered.recommendations = rows(filtered.recommendations).map((rec) => ({
+      ...(rec.ticket_type !== undefined ? { ticket_type: rec.ticket_type } : {}),
+      ...(rec.selections !== undefined ? { selections: rec.selections } : {}),
+      ...(rec.suggested_amount_yen !== undefined ? { suggested_amount_yen: rec.suggested_amount_yen } : {}),
+      ...(rec.reason !== undefined ? { reason: rec.reason } : {}),
+    }));
+  }
+  const cutoffMs = Date.parse(String(pack.information_cutoff_at ?? ""));
+  const nowMs = Date.parse(nowIso);
+  const startMs = Date.parse(String(obj(pack.race).scheduled_start_at ?? ""));
+  const genMs = typeof filtered.generated_at === "string" ? Date.parse(filtered.generated_at) : NaN;
+  if (Number.isFinite(cutoffMs) && Number.isFinite(nowMs)) {
+    const upperMs = Number.isFinite(startMs) ? Math.min(nowMs, startMs - 1000) : nowMs;
+    const minMs = Math.min(cutoffMs, upperMs);
+    if (!Number.isFinite(genMs) || genMs < minMs || genMs > upperMs) {
+      filtered.generated_at = new Date(Math.max(minMs, upperMs)).toISOString();
+    }
+  }
+  return filtered;
+}
+
 // What counts as evidence for each of the six factors. Missing evidence is
 // never filled with a guess; "no experience" is a fact, not missing data.
 export const scoringRules = `6項目の根拠の定義:
@@ -70,10 +152,10 @@ const blockedShape = `{blocked:true, reason:理由, missing:[{horse_number:整�
 const BIAS_PREFIX = "[当日傾向] ";
 /** Automatic selection per JST day (race-flow-v2: deeper research on fewer races). */
 export const MAX_AUTO_RACES = 3;
-/** Automatic discovery is restricted strictly to Kochi/Sonoda (NAR) and Tokyo (JRA). */
+/** Automatic discovery is restricted strictly to Sonoda (NAR). */
 export const ALLOWED_AUTO_TRACKS = {
-  NAR: ["高知", "園田"],
-  JRA: ["東京"],
+  NAR: ["園田"],
+  JRA: [],
 } as const;
 
 export function isAllowedAutoTrack(trackRaw: unknown, jurisdictionRaw?: unknown): boolean {
@@ -270,7 +352,7 @@ export type RaceStage = keyof typeof RACE_STAGES;
  * helper model, prediction on the expensive one, results/reviews apart. */
 export function callBucket(key: string): "after" | "predict" | "research" {
   if (/-(result|review)-/u.test(key)) return "after";
-  if (/-context-v\d+$/u.test(key)) return "predict";
+  if (/-(context|free)-v\d+$/u.test(key)) return "predict";
   return "research";
 }
 
@@ -794,7 +876,7 @@ export class LocalPredictionWorker {
 本日JSTの日本競馬から今から60分以上後に発走する最大${targetUrl ? 1 : MAX_AUTO_RACES - today.length}Rを選ぶ。
 ${targetUrl
   ? "手動指定の公式出馬表1件だけを調べる。URL: " + targetUrl
-  : "対象競馬場は高知競馬・園田競馬（NAR）と東京競馬場（JRA）のみ。中央競馬（JRA）開催時は東京競馬場のみを対象とし（他の中央場は除外）、地方競馬（NAR）は高知競馬・園田競馬のみを対象とする（他の地方場は除外）。高知・園田・東京のいずれも本日開催がない、または発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。予想対象レースより前の当日レース傾向を分析するため、可能なら4R以降（中盤〜終盤の重賞・特別・メイン付近）とデータ充足を優先して選ぶ。注目度の資料がなければ人気順とは言わない。"}
+  : "対象競馬場は園田競馬（NAR）のみ。他の地方競馬場および中央競馬（JRA）はすべて対象外とする。園田競馬の本日の開催がない、または発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。予想対象レースより前の当日レース傾向を分析するため、可能なら4R以降（中盤〜終盤の重賞・特別・メイン付近）とデータ充足を優先して選ぶ。注目度の資料がなければ人気順とは言わない。"}
 自動選定時は次の登録済みレースを除く。手動指定の場合は既登録の同一レースを再開してよい。${JSON.stringify(today.map((entry) => entry.race))}
 前回の欠測と改善仮説: ${JSON.stringify(feedback)}
 公式出馬表で発走・全頭を確認。結果・払戻を発見したレースは除外。オッズ・人気は採取しない。
@@ -1036,11 +1118,11 @@ recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは�
           (beforeStart
             ? "発走前の未来レース。必要ならWeb検索で直前の馬場・天候・出走状態を確認可。"
             : "固定資料とpython_analyticsをもとに分析する。") +
-          "欠測があっても思考を止めず（blocked:trueにせず）limitationsに明記し、全頭6評価（重要ファクターの比重はAI裁量で調整可）、3展開（scenarios/main_pace）、free_analysis（数理予想との差分と再判断理由）、比較用hit_picks（600円以内・3連複中心）を返す。\n" +
+          "欠測があっても思考を止めず（blocked:trueにせず）limitationsに1本の文字列で明記し、Core正式予想取り込みのため全有効馬の6評価（horse_evaluations[].components の全6項目を0〜100の数値で返しnull不可。未経験・0例は事実として騎手/馬/他場実績・当日馬場表示等から控えめに数値採点し、重要ファクターの比重調整はfree_analysis・最終印・買い目に反映）、3展開（scenarios slow/middle/high各々に全有効馬のlineup、およびmain_pace）、free_analysis（数理予想との差分と再判断理由）、recommendations（オッズ・人気に依存しない参考買い目、100円単位・レース合計1,000円以内、見送りなら[]とskip_reason）、比較用hit_picks（600円以内・3連複中心）を返す。評価・展開・買い目の理由文中に「オッズ」「人気」等の語句を含めない。\n" +
           INDEPENDENT_ASSESSMENT_PROMPT +
           (trackRules ? `${trackRules}\n` : "");
         const rawAnswer = await this.generate(
-          day + "-" + str(pack, "pack_hash") + (this.freeMode ? "-free-v2" : pack.research ? "-context-v3" : "-context-v1"),
+          day + "-" + str(pack, "pack_hash") + (this.freeMode ? "-free-v3" : pack.research ? "-context-v3" : "-context-v1"),
           `分析開始UTC ${new Date().toISOString()}。pack固定資料の情報締切はpack.information_cutoff_at。trends.track_biasのみcomputed_at時点に得た別添の当日観測（予想対象レースの発走前限定）。\n` +
             (this.freeMode ? compactCommon : common) +
             (this.freeMode
@@ -1090,9 +1172,8 @@ recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは�
           let holdReason = "全出走馬の6評価が揃っていません";
           if (!this.freeMode || aiComplete) {
             try {
-              const properties = obj(obj(pack.answer_schema ?? {}).properties ?? {});
               const formalAnswer = this.freeMode
-                ? Object.fromEntries(Object.entries(answer).filter(([key]) => Object.hasOwn(properties, key)))
+                ? sanitizeFormalAnswer(answer, pack, now.toISOString())
                 : answer;
               const document = { ...obj(output.prediction_template), answer: formalAnswer };
               await this.api("/github-bridge/convert", {
@@ -1374,7 +1455,32 @@ recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは�
           ...(known.length ? { need: hints } : {}),
         }),
     );
-    if (!answer || answer.blocked) return null;
+    if (!answer || answer.blocked) {
+      const startTs = Date.parse(str(race, "scheduled_start_at"));
+      if (
+        this.freeMode &&
+        Number.isFinite(startTs) &&
+        startTs > Math.max(now.getTime(), Date.now())
+      ) {
+        const reason = String(answer?.reason ?? "追加Web調査が保留されたため取得済み資料のみで継続");
+        const existingLimits = Array.isArray(research.limitations)
+          ? research.limitations.filter((v): v is string => typeof v === "string")
+          : [];
+        return this.saveEnriched(
+          pack,
+          withMemory({
+            weather: research.weather ?? null,
+            going: research.going ?? null,
+            track_notes: research.track_notes ?? [],
+            limitations: [...existingLimits, `Stage1追加調査フォールバック: ${reason}`],
+            horses: [],
+          }, known),
+          day,
+          now.toISOString(),
+        );
+      }
+      return null;
+    }
     const receipt = await readFile(path.join(this.home, "jobs", key, "receipt.json"), "utf8")
       .then((raw) => obj(JSON.parse(raw))).catch(() => null);
     const captured = receipt ? str(receipt, "finished_at") : now.toISOString();

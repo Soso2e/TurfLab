@@ -230,4 +230,37 @@ describe("runPythonAnalytics", () => {
     expect((result!.csv_summary as Record<string, unknown>).files).toBe(0);
     expect((result!.csv_summary as Record<string, unknown>).total_runs).toBe(0);
   });
+
+  it("matches 3-char truncated CSV jockey names unambiguously in Python jockey_profiles", async () => {
+    const csvDir = await mkdtemp(path.join(os.tmpdir(), "turflab-py-jockey-"));
+    await writeFile(
+      path.join(csvDir, "sonoda.csv"),
+      [
+        "競馬場,競走年月日,レース番号,枠番,馬番,馬名,騎手名,着順",
+        "園田,2026/12/01,1,1,1,テストア,吉村智,1",
+        "園田,2026/12/02,1,2,2,テストイ,吉村誠,2",
+        "園田,2026/12/03,1,3,3,テストウ,山本太,1",
+      ].join("\n"),
+      "utf8",
+    );
+    const result = await runPythonAnalytics(
+      {
+        race: { race_date_jst: "2026-12-09" },
+        track: { name: "園田" },
+        course: { surface: "dirt", distance_m: 1400 },
+        entries: [
+          { horse_number: 1, horse_name: "A", jockey_name: "吉村智洋", status: "active" },
+          { horse_number: 2, horse_name: "B", jockey_name: "山本太一", status: "active" },
+          { horse_number: 3, horse_name: "C", jockey_name: "山本太郎", status: "active" },
+        ],
+        research: { going: "重", horses: [] },
+      },
+      { csvDir },
+    );
+    expect(result).not.toBeNull();
+    const profiles = result!.jockey_profiles as Array<Record<string, unknown>>;
+    expect(profiles.find((p) => p.jockey === "吉村智洋")?.at_track).toMatchObject({ starts: 1, wins: 1 });
+    expect(profiles.find((p) => p.jockey === "山本太一")?.at_track).toMatchObject({ starts: 0 });
+    expect(profiles.find((p) => p.jockey === "山本太郎")?.at_track).toMatchObject({ starts: 0 });
+  });
 });

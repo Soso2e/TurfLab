@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Row } from "../packages/shared/src/domain";
+import { createJockeyMatcher } from "../packages/shared/src/jockey-stats";
 
 export const NAR_STATS_VERSION = "nar-csv-stats-v1";
 
@@ -369,19 +370,24 @@ export function narStats(
           }
         : null,
     },
-    jockeys: target.jockeys.map((name) => {
-      const key = normName(name);
-      const atTrack = past.filter((r) => r.jockey === key);
-      const atCourse = atTrack.filter(
-        (r) => r.surface === surface && r.distance_m === distance,
+    jockeys: (() => {
+      const matchesJockey = createJockeyMatcher(
+        target.jockeys,
+        past.map((r) => r.jockey),
       );
-      return {
-        jockey: name,
-        period: period(atTrack),
-        at_track: withRates(tally(atTrack)),
-        at_course: withRates(tally(atCourse)),
-      };
-    }),
+      return target.jockeys.map((name) => {
+        const atTrack = past.filter((r) => matchesJockey(r.jockey, name));
+        const atCourse = atTrack.filter(
+          (r) => r.surface === surface && r.distance_m === distance,
+        );
+        return {
+          jockey: name,
+          period: period(atTrack),
+          at_track: withRates(tally(atTrack)),
+          at_course: withRates(tally(atCourse)),
+        };
+      });
+    })(),
     limitations: [
       "騎手は氏名一致のみ（CSVに一意IDなし）。同名・略称・移籍は未照合",
       "枠番は頭数で意味が変わる。頭数は分けていない",
