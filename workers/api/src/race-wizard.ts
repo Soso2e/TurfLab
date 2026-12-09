@@ -698,9 +698,9 @@ export async function inputPack(
     });
   }
   const soft = isNameReference(snapshot);
-  const research = obj(snapshot.evidence_json).research;
+  const { research, ...provenance } = obj(snapshot.evidence_json);
   const body: Row = {
-    ...(soft ? { provenance: snapshot.evidence_json } : {}),
+    ...(soft ? { provenance } : {}),
     ...(research ? { research } : {}),
     pack_version: "1",
     race,

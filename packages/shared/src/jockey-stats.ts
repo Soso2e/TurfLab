@@ -42,6 +42,30 @@ export const normJockey = (v: unknown) =>
     .normalize("NFKC")
     .replace(/[\s\u3000]/gu, "")
     .replace(/[▲△☆★◇]/gu, "");
+
+/** Matches normalized jockey names, supporting NAR CSV 3-character truncation
+ * when the 3-char prefix uniquely identifies a single rider among known names. */
+export function createJockeyMatcher(knownJockeys: string[], extraNames: string[] = []) {
+  const knownNorms = [...new Set(knownJockeys.map(normJockey).filter(Boolean))];
+  const allLongNorms = [
+    ...new Set([...knownNorms, ...extraNames.map(normJockey)].filter((n) => n.length > 3)),
+  ];
+  const uniquePrefixTarget = new Map<string, string>();
+  for (const target of knownNorms) {
+    if (target.length <= 3) continue;
+    const prefix = target.slice(0, 3);
+    if (!allLongNorms.some((other) => other !== target && other.startsWith(prefix))) {
+      uniquePrefixTarget.set(prefix, target);
+    }
+  }
+  return (runJockeyRaw: unknown, targetJockeyRaw: unknown): boolean => {
+    const runNorm = normJockey(runJockeyRaw);
+    const targetNorm = normJockey(targetJockeyRaw);
+    if (!runNorm || !targetNorm) return false;
+    if (runNorm === targetNorm) return true;
+    return runNorm.length === 3 && uniquePrefixTarget.get(runNorm) === targetNorm;
+  };
+}
 const normTrack = (v: unknown) => normJockey(v).replace(/競馬場$/u, "");
 const normSurface = (v: unknown) => {
   const s = normJockey(v);
@@ -127,21 +151,24 @@ export function dedupeStatRuns(list: StatRun[]): StatRun[] {
 
 export function jockeyStats(all: StatRun[], target: JockeyTarget): Row {
   const runs = dedupeStatRuns(all).filter((r) => r.date < target.date);
+  const matchesJockey = createJockeyMatcher(
+    target.rides.map((r) => r.jockey),
+    runs.map((r) => r.jockey),
+  );
   const track = normTrack(target.track);
   const surface = normSurface(target.surface);
   const band = distanceBand(target.distance_m);
   const dates = runs.map((r) => r.date).sort();
   const jockeys = target.rides.map((ride) => {
-    const name = normJockey(ride.jockey);
-    const mine = runs.filter((r) => normJockey(r.jockey) === name);
+    const mine = runs.filter((r) => matchesJockey(r.jockey, ride.jockey));
     const atTrack = mine.filter((r) => normTrack(r.track) === track);
     const atCourse = atTrack.filter(
       (r) => normSurface(r.surface) === surface && r.distance_m === target.distance_m,
     );
     const horse = ride.horse;
     const horseRuns = horse ? runs.filter((r) => r.horse === horse) : [];
-    const together = horseRuns.filter((r) => normJockey(r.jockey) === name);
-    const others = horseRuns.filter((r) => normJockey(r.jockey) !== name);
+    const together = horseRuns.filter((r) => matchesJockey(r.jockey, ride.jockey));
+    const others = horseRuns.filter((r) => !matchesJockey(r.jockey, ride.jockey));
     const finishRel = (list: StatRun[]) =>
       mean(list.map((r) => relative(r.finish, r.field_size)).filter((v): v is number => v != null));
     return {

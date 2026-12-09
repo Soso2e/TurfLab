@@ -389,6 +389,32 @@ def compute_course_bias(
     }
 
 
+def norm_jockey(val: Any) -> str:
+    return re.sub(r"[▲△☆★◇]", "", norm_text(val))
+
+
+def build_jockey_prefix_map(
+    entries: list[dict[str, Any]],
+    runs: list[dict[str, Any]],
+) -> dict[str, str]:
+    known_norms = {
+        norm_jockey(e.get("jockey_name") or e.get("jockey"))
+        for e in entries
+    } - {""}
+    long_norms = {
+        n for n in known_norms | {norm_jockey(r.get("jockey")) for r in runs}
+        if len(n) > 3
+    }
+    prefix_map: dict[str, str] = {}
+    for target in known_norms:
+        if len(target) <= 3:
+            continue
+        prefix = target[:3]
+        if not any(other != target and other.startswith(prefix) for other in long_norms):
+            prefix_map[prefix] = target
+    return prefix_map
+
+
 def compute_jockey_profiles(
     runs: list[dict[str, Any]],
     entries: list[dict[str, Any]],
@@ -397,19 +423,24 @@ def compute_jockey_profiles(
     distance_m: int | None,
 ) -> list[dict[str, Any]]:
     by_jockey: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    prefix_map = build_jockey_prefix_map(entries, runs)
     for r in runs:
-        jk = r.get("jockey")
-        if jk:
-            by_jockey[jk].append(r)
+        jk_norm = norm_jockey(r.get("jockey"))
+        if jk_norm:
+            resolved = prefix_map.get(jk_norm, jk_norm) if len(jk_norm) == 3 else jk_norm
+            by_jockey[resolved].append(r)
+            if resolved != jk_norm:
+                by_jockey[jk_norm].append(r)
 
     profiles: list[dict[str, Any]] = []
     seen = set()
     for e in entries:
         jk = norm_text(e.get("jockey_name") or e.get("jockey"))
+        jk_norm = norm_jockey(jk)
         if not jk or jk in seen:
             continue
         seen.add(jk)
-        jruns = by_jockey.get(jk, [])
+        jruns = by_jockey.get(jk_norm, [])
         at_track = [r for r in jruns if r["track"] == track]
         at_course = [
             r

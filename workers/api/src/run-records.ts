@@ -19,7 +19,7 @@ import {
   type FieldSource,
   type RunSourceKind,
 } from "../../../packages/shared/src/run-record";
-import { JOCKEY_STATS_VERSION, normJockey, type StatRun } from "../../../packages/shared/src/jockey-stats";
+import { createJockeyMatcher, JOCKEY_STATS_VERSION, type StatRun } from "../../../packages/shared/src/jockey-stats";
 
 const LEGACY_HORSE_RUN = "horse-run-v1";
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -478,15 +478,28 @@ export async function raceRunView(repo: Repository, raceId: string): Promise<Row
 export async function statRuns(repo: Repository, input: Row): Promise<Row> {
   const before = str(input, "before_date");
   requireCondition(DATE.test(before), "基準日が不正です");
-  const jockeys = new Set((Array.isArray(input.jockeys) ? input.jockeys : []).map(normJockey));
+  const inputJockeys = (Array.isArray(input.jockeys) ? input.jockeys : []).map(String);
   const horses = new Set((Array.isArray(input.horse_ids) ? input.horse_ids : []).map(String));
   const index = await runIndex(repo);
-  const out: StatRun[] = [];
+  const fullRuns: Row[] = [];
   for (const row of index.values()) {
     const full = row.run_date_jst ? row : { ...row, ...(await raceColumns(repo, String(row.race_id))) };
     const date = String(full.run_date_jst ?? "");
     if (!date || date >= before) continue;
-    if (!jockeys.has(normJockey(full.jockey_name)) && !horses.has(String(full.horse_id))) continue;
+    fullRuns.push(full);
+  }
+  const matchesJockey = createJockeyMatcher(
+    inputJockeys,
+    fullRuns.map((r) => String(r.jockey_name ?? "")),
+  );
+  const out: StatRun[] = [];
+  for (const full of fullRuns) {
+    const date = String(full.run_date_jst ?? "");
+    if (
+      !inputJockeys.some((j) => matchesJockey(full.jockey_name, j)) &&
+      !horses.has(String(full.horse_id))
+    )
+      continue;
     out.push({
       jockey: String(full.jockey_name ?? ""),
       horse: String(full.horse_id),
