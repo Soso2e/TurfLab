@@ -2,17 +2,17 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { JobJournal, parseSubmission, type Job } from "./research-studio-job-journal";
-import { expandStudioPlan, STUDIO_VERSION } from "../packages/shared/src/boatrace-research-studio";
+import { expandStudioPlan, STUDIO_VERSION, type StudioPlan } from "../packages/shared/src/boatrace-research-studio";
 
 type Identity = { actor: string; digest: Buffer; audit: boolean };
 type GatewayOptions = {
   journal: JobJournal; identities: readonly Identity[];
   run: (job: Job) => Promise<void>; result: (job: Job) => unknown;
-  catalog: unknown;
+  catalog: unknown; validatePlan?: (plan: StudioPlan) => void;
 };
 const sha = (v: string) => createHash("sha256").update(v).digest();
 export function parseIdentities(input: unknown): Identity[] {
@@ -90,12 +90,15 @@ export function createResearchGateway(options: GatewayOptions) {
         return json(res, 200, { catalog: options.catalog, mode: "retrospective-only", halted });
       if (req.method === "POST" && path === prefix + "/validate") {
         const parsed = parseSubmission(await readBody(req));
+        options.validatePlan?.(parsed.plan);
         return json(res, 200, { plan: parsed.plan, cases: expandStudioPlan(parsed.plan).length });
       }
       if (req.method === "POST" && path === prefix + "/jobs") {
         if (identity.audit) return json(res, 403, { error: "Audit identity is read-only" });
         if (halted) return json(res, 503, { error: "Worker halted; operator inspection required" });
-        const job = options.journal.submit(identity.actor, await readBody(req));
+        const parsed = parseSubmission(await readBody(req));
+        options.validatePlan?.(parsed.plan);
+        const job = options.journal.submit(identity.actor, parsed);
         json(res, 202, job);
         void drain();
         return;
@@ -149,15 +152,24 @@ function main() {
   const metadata = JSON.parse(readFileSync(join(cache, "report.json"), "utf8")) as { metadata?: { forecastFileHash?: string } };
   if (metadata.metadata?.forecastFileHash !== cacheHash) throw new Error("Forecast cache hash mismatch");
   const modelDates = new Map<string, { from: string; to: string }>();
+  const observedDays = new Map<string, Set<string>>();
   for (const line of cacheRaw.toString("utf8").split(/\r?\n/).filter(Boolean)) {
     const row = JSON.parse(line) as { modelId: string; date: string };
     if (typeof row.modelId !== "string" || typeof row.date !== "string") throw new Error("Invalid forecast cache");
+    const days = observedDays.get(row.modelId) ?? new Set<string>();
+    days.add(row.date); observedDays.set(row.modelId, days);
     const old = modelDates.get(row.modelId);
     modelDates.set(row.modelId, { from: !old || row.date < old.from ? row.date : old.from, to: !old || row.date > old.to ? row.date : old.to });
   }
   const gateway = createResearchGateway({
     journal, identities, catalog: { version: STUDIO_VERSION, cacheHash, models: [...modelDates].map(([id, dates]) => ({ id, ...dates })),
       limitations: ["trifecta-only", "fixed-200-yen", "retrospective-only"] },
+    validatePlan: (plan) => {
+      for (const model of plan.modelIds) {
+        const days = observedDays.get(model);
+        if (!days || ![...days].some((d) => d >= plan.from && d <= plan.to)) throw new Error("Model/date unavailable");
+      }
+    },
     run: async (job) => {
       // Recheck cache before launch; the CLI independently verifies its own manifest.
       if (createHash("sha256").update(readFileSync(join(cache, "forecasts.jsonl"))).digest("hex") !== cacheHash)
@@ -167,16 +179,17 @@ function main() {
       const childEnv = { ...process.env };
       // Credentials are read from a file, not provided to the child by the API.
       delete childEnv.API_TOKEN;
-      await new Promise<void>((accept, reject) => {
+      const log = openSync(join(jobs, job.id + ".worker.log"), "wx", 0o600);
+      try { await new Promise<void>((accept, reject) => {
         const child = spawn(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main",
           resolve("node_modules/tsx/dist/cli.mjs"), resolve("scripts/boatrace-research-studio.ts"),
           "run", "--plan", plan, "--data", data, "--cache", cache, "--out", output],
-          { cwd: process.cwd(), env: childEnv, shell: false, stdio: ["ignore", "ignore", "ignore"], windowsHide: true });
+          { cwd: process.cwd(), env: childEnv, shell: false, stdio: ["ignore", log, log], windowsHide: true });
         let timedOut = false;
         const timer = setTimeout(() => { timedOut = true; child.kill(); }, 600_000);
         child.once("error", (err) => { clearTimeout(timer); reject(err); });
         child.once("close", (status) => { clearTimeout(timer); if (status === 0 && !timedOut) accept(); else reject(new Error("Worker failed")); });
-      });
+      }); } finally { closeSync(log); }
       const report = JSON.parse(readFileSync(join(output, "report.json"), "utf8")) as { source?: { forecastHash?: string } };
       if (report.source?.forecastHash !== cacheHash) throw new Error("Report cache hash mismatch");
     },
