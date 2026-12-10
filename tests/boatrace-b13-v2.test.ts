@@ -246,6 +246,13 @@ describe("B13v2 contextual Plackett-Luce shadow", () => {
 
       vi.setSystemTime(new Date(`${d2}T15:10:00+09:00`));
       await collector.alarm(); // program sync + initial shadow prediction (NoEx)
+      const beforeExhibition = await (await collector.route(
+        new Request(`https://example.test/api/boatrace/archive?date=${d2}`),
+      )).json() as { shadowPredictions: unknown[] };
+      expect(beforeExhibition.shadowPredictions).toHaveLength(2);
+      expect(beforeExhibition.shadowPredictions[0]).toMatchObject({
+        hydroEnsSelection: { version: "hydroens-agreement-v1", selected: false, reason: "missing-exhibition" },
+      });
 
       vi.setSystemTime(new Date(`${d2}T15:22:00+09:00`));
       await collector.alarm(); // 6 min before cutoff -> captures beforeinfo for BOTH 1R & 2R independently of 30m bet limit!
@@ -260,6 +267,9 @@ describe("B13v2 contextual Plackett-Luce shadow", () => {
       expect(JSON.parse(frozen[0].body).predictions.B13v4).toBeUndefined();
       expect(JSON.parse(frozen[0].body).predictions.B13Ens).toBeUndefined();
       expect(JSON.parse(frozen[0].body).selection).toMatchObject({ tier: expect.any(String), recommended: expect.any(Boolean) });
+      expect(JSON.parse(frozen[0].body).hydroEnsSelection).toMatchObject({
+        version: "hydroens-agreement-v1", reason: expect.stringMatching(/^(agreement|disagreement)$/),
+      });
       expect(JSON.parse(frozen[1].body)).toMatchObject({ mainModel: "HydroEns", hasPreCutoffExhibition: true, preUsedNoEx: false });
 
       const shadowRes = await (await collector.route(new Request(`https://example.test/api/boatrace/shadow?from=${d1}`))).json() as {

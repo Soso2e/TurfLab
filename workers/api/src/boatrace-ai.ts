@@ -1,6 +1,7 @@
 import type { BoatRecord } from "../../../packages/shared/src/boatrace";
 import type { B11ResearchRecord } from "../../../packages/shared/src/boatrace-b11";
 import type { ExhibitionTendency } from "../../../packages/shared/src/boatrace-b13-v2";
+import { HYDROENS_SELECTION_REASONS } from "../../../packages/shared/src/hydroens-selection";
 import type { ShadowPredictionRecord } from "./boatrace-collector";
 import type { RacelistEntry } from "./boatrace-official";
 
@@ -158,7 +159,11 @@ export function buildBoatRacePredictionPrompt(input: {
   if (shadowPrediction) {
     lines.push(`- 凍結時刻: ${jstTime(shadowPrediction.frozenAt)} (学習標本数: ${shadowPrediction.trainingCount}R)`);
     if (shadowPrediction.selection) {
-      lines.push(`- 適性判定 (HydroEns): ${shadowPrediction.selection.recommended ? "購入推奨" : "見送り寄り"} (スコア ${shadowPrediction.selection.score.toFixed(2)}, tier: ${shadowPrediction.selection.tier})${shadowPrediction.selection.reasons.length ? ` — ${shadowPrediction.selection.reasons.join("・")}` : ""}`);
+      lines.push(`- 従来の適性判定 (Hydroの確率): ${shadowPrediction.selection.recommended ? "購入推奨" : "見送り寄り"} (スコア ${shadowPrediction.selection.score.toFixed(2)}, tier: ${shadowPrediction.selection.tier})${shadowPrediction.selection.reasons.length ? ` — ${shadowPrediction.selection.reasons.join("・")}` : ""}`);
+    }
+    const candidate = shadowPrediction.hydroEnsSelection;
+    if (candidate) {
+      lines.push(`- HydroEnsの検証用選別: ${candidate.selected ? "購入候補" : "見送り"} (${HYDROENS_SELECTION_REASONS[candidate.reason]})`);
     }
     const formatTop5 = (name: string, model?: { tickets: string[]; top5: { combination: string; probability: number }[] }) => {
       if (!model) return;

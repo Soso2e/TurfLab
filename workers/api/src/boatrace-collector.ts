@@ -18,6 +18,7 @@ import {
 import {
   fitHydro, HYDRO_ENS_VERSION, HYDRO_VERSION, predictHydro, type HydroFittedModel,
 } from "../../../packages/shared/src/boatrace-hydro";
+import { selectHydroEnsRace, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseKimarite, parseOdds,
   parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
@@ -64,6 +65,7 @@ export interface ShadowPredictionRecord {
   inputs: B13V2RaceFeatures;
   trainingCount: number;
   selection?: RacePredictabilityAssessment;
+  hydroEnsSelection?: HydroEnsSelection;
   predictions: {
     HydroEns?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
     Hydro?: { version: string; tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -255,6 +257,7 @@ export class BoatCollector {
         B13v3Ex: { version: B13V3EX_VERSION, ...pick(predV3Ex.distribution) },
       },
     };
+    record.hydroEnsSelection = selectHydroEnsRace(record);
 
     if (prev) {
       this.sql.exec(
