@@ -26,6 +26,10 @@ The output parent must already exist; the output directory must not exist and mu
 
 This is a retrospective tool, not a holdout or prospective approval. Existing model gates remain intact. The existing payout schema only certifies trifecta, and existing StrategySpec is fixed at 200 yen per race. Exacta/trio and variable ticket counts require a separate audited data/settlement extension; do not report them as supported yet.
 
+## Web UI
+
+Open `/boatrace/studio` from the authenticated competition navigation. Set model IDs, selection modes, target rates, and dates; export the JSON plan. Run the local CLI and import its report.json to inspect per-strategy results. This first increment is file-based; no background jobs or API are exposed. No raw race data is uploaded by the page.
+
 ## Next increments
 
-Connect shared registry (#159), browser/CLI report comparison, permission-scoped external API and isolated job queue; add other ticket types only after payout evidence and evaluation contracts are established. Preserve independent holdouts. No Muse connection, real-data execution or production deployment is claimed by this initial increment.
+Connect shared registry (#159), multi-run comparison, permission-scoped external API and isolated job queue; add other ticket types only after payout evidence and evaluation contracts are established. Preserve independent holdouts. No Muse connection, real-data execution or production deployment is claimed by this initial increment.
