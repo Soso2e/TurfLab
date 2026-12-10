@@ -2,6 +2,7 @@ import { useState } from "react";
 import { parseStudioPlan, expandStudioPlan, STUDIO_VERSION, STUDIO_SELECTIONS } from "../../../packages/shared/src/boatrace-research-studio";
 import { TARGET_RATES, type StrategySpec } from "../../../packages/shared/src/boatrace-strategy";
 import { TurfLink } from "./SportNavigation";
+import { StudioJobs } from "./StudioJobs";
 
 type ReportRow = { id: string; candidates: number; normal: number; hits: number; hitRate: number | null;
   roi: number | null; net: number; maxLosingStreak: number };
@@ -68,9 +69,10 @@ export function ResearchStudio() {
       <label>終了日<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label></div>
       <p role="status">{count} ケース（上限256）{planError && " ／ " + planError}</p>
       <button type="button" className="primary" disabled={!planText} onClick={() => downloadPlan(planText)}>実験JSONを保存</button>
-      <p className="boat-muted">ローカルCLIで計算してください。Webからのジョブ起動・外部AI APIは未接続です。</p>
+      <p className="boat-muted">ローカルCLIまたは下の研究ジョブから計算できます。</p>
       <code>npx tsx scripts/boatrace-research-studio.ts run --plan PLAN --data DATA --cache CACHE --out OUT</code>
     </section>
+    <StudioJobs planText={planText} onResult={(input) => { setReport(readReport(input)); setError(""); }} />
     <section className="panel">
       <h2>評価結果を読み込む</h2>
       <label>CLI出力の report.json<input type="file" accept=".json,application/json" onChange={(e) => {
