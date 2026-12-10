@@ -186,8 +186,9 @@ async function main() {
   const narDir = path.join(dataHome, "nar-csv");
   let runners: CorpusRunner[] = [];
   try {
-    const narRuns = await loadNarCsvDir(narDir);
-    runners = narRuns.map(narRunToCorpus);
+    const loaded = await loadNarCsvDir(narDir);
+    if (!loaded) throw new Error(`NAR CSV directory not found: ${narDir}`);
+    runners = loaded.runs.map(narRunToCorpus);
   } catch {
     console.warn(`Warning: Could not load NAR CSV from ${narDir}. Generating empty seed.`);
   }
