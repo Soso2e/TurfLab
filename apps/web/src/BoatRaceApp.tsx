@@ -6,6 +6,7 @@ import {
   SIGMA_CLASS_LABEL, type B11Summary, type B11ResearchRecord, type CourseGateEvaluation, type SigmaClass,
 } from "../../../packages/shared/src/boatrace-b11";
 import { type ExhibitionTendency } from "../../../packages/shared/src/boatrace-b13-v2";
+import { HYDROENS_SELECTION_REASONS, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
 import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
@@ -100,6 +101,7 @@ type RaceDetail = {
     frozenAt: string;
     hasPreCutoffExhibition: boolean;
     selection?: { score: number; tier: "high" | "medium" | "low"; recommended: boolean; reasons: string[] };
+    hydroEnsSelection?: HydroEnsSelection;
     predictions: {
       HydroEns?: { tickets: string[]; top5: { combination: string; probability: number }[] };
       Hydro?: { tickets: string[]; top5: { combination: string; probability: number }[] };
@@ -236,6 +238,12 @@ function RacePage({ detail, token, onRefresh }: { detail: RaceDetail; token: str
       {freeze?.entries.some((entry) => entry.exhibitionF === null) && <p className="boat-muted boat-note">展示F未取得の艇は級別補正なし。</p>}
     </section>
     <BoatRaceAiPanel raceId={race.id} token={token} onPredicted={onRefresh} />
+    {detail.shadowPrediction?.hydroEnsSelection && (
+      <p className="boat-muted">
+        HydroEnsの検証用選別：{detail.shadowPrediction.hydroEnsSelection.selected ? "購入候補" : "見送り"}
+        （{HYDROENS_SELECTION_REASONS[detail.shadowPrediction.hydroEnsSelection.reason]}）
+      </p>
+    )}
     {detail.exhibitionTendency && detail.exhibitionTendency.scenario !== "unavailable" && <section className="panel">
       <div className="section-heading">
         <h2>展示傾向・展開予想</h2>
@@ -247,10 +255,14 @@ function RacePage({ detail, token, onRefresh }: { detail: RaceDetail; token: str
       )}
       {detail.shadowPrediction?.predictions.HydroEns && (
         <p className="boat-muted">
-          HydroEns（メイン・アンサンブル・推奨{detail.shadowPrediction.selection?.recommended ? "購入" : "見送り"}
-          {detail.shadowPrediction.selection?.reasons.length ? `／${detail.shadowPrediction.selection.reasons.join("・")}` : ""}）：
+          HydroEns（メイン・アンサンブル）：
           {detail.shadowPrediction.predictions.HydroEns.top5.slice(0, 3)
             .map((p) => `${p.combination} (${(p.probability * 100).toFixed(1)}%)`).join("・")}
+        </p>
+      )}
+      {detail.shadowPrediction?.selection && (
+        <p className="boat-muted">
+          従来の適性判定（Hydroの確率）：{detail.shadowPrediction.selection.recommended ? "購入推奨" : "見送り"}
         </p>
       )}
       {detail.shadowPrediction?.predictions.Hydro && (
