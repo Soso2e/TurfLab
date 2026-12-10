@@ -72,7 +72,7 @@ export class JobJournal {
     const job = this.jobs.get(id);
     return job && (audit || job.actor === actor) ? job : undefined;
   }
-  next() { return [...this.jobs.values()].find((j) => j.state === "queued"); }
+  next() { return [...this.jobs.values()].filter((j) => j.state === "queued").sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0]; }
   change(id: string, state: JobState, reason?: string) {
     const job = this.jobs.get(id);
     if (!job) throw new Error("Unknown job");
