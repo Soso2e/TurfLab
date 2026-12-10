@@ -11,6 +11,7 @@ import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
 import { BoatRaceAiPanel } from "./BoatRaceAiPanel";
+import { ResearchStudio } from "./ResearchStudio";
 import {
   filterAndSortBoatRaces,
   formatJstTime,
@@ -623,7 +624,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   ];
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || path === "/studio") return;
     let controller: AbortController | undefined;
     function load() {
       controller?.abort();
@@ -648,7 +649,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
     load();
     const timer = window.setInterval(load, 20_000);
     return () => { controller?.abort(); window.clearInterval(timer); };
-  }, [token, dataKey, endpoint, refresh]);
+  }, [token, dataKey, endpoint, refresh, path]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -685,7 +686,8 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   }
 
   let content: ReactNode;
-  if (loadError) content = <p className="alert" role="alert">{loadError}</p>;
+  if (path === "/studio") content = <ResearchStudio />;
+  else if (loadError) content = <p className="alert" role="alert">{loadError}</p>;
   else if (!data) content = <section className="panel boat-loading" role="status"><p className="boat-muted">競艇データを取得中…</p></section>;
   else if ("race" in data) content = <RacePage detail={data} token={token} onRefresh={() => setRefresh((n) => n + 1)} />;
   else if ("forward" in data) content = <ResearchView data={data} />;
@@ -970,6 +972,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
             {token ? (status?.enabled ? "公式自動収集中" : "ローカルDB (SQLite)") : "未接続"}
           </span>
           <SportSwitch boat />
+          {token && <TurfLink to="/boatrace/studio">研究スタジオ</TurfLink>}
         </div>
       </header>
       {!token ? <section className="login panel">
@@ -984,7 +987,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
         </form>
         <small>競艇分析ノートは公式番組・展示情報・精算結果を記録します。</small>
       </section> : <>
-        <div className="boat-collection">
+        {path !== "/studio" && <div className="boat-collection">
           <span className="boat-collection-status">
             <span className={`boat-dot ${status?.enabled ? "is-live" : ""}`} aria-hidden="true" />
             公式データ {status ? status.enabled ? "自動収集中" : "自動収集停止中" : "状態確認中"}
@@ -1001,7 +1004,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
           {syncNotice && <p className="boat-collection-msg" role="status">{syncNotice}</p>}
           {status?.issue && <p className="boat-collection-msg" role="status">{status.issue}</p>}
           {controlError && <p className="boat-collection-msg" role="alert">{controlError}</p>}
-        </div>
+        </div>}
         {isRaceList && <div className="toolbar date-toolbar boat-date-toolbar" aria-label="開催日の選択">
           <button type="button" className="secondary" onClick={() => stepDay(-1)}>← 前日</button>
           <button type="button" className="secondary" onClick={() => changeDay(today())}>今日</button>
