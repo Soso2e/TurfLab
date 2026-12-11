@@ -14,6 +14,24 @@ if ($LASTEXITCODE -ne 0 -or (Resolve-Path $root).Path -ne (Resolve-Path $DataRep
 }
 
 $branch = (& git -C $DataRepo branch --show-current).Trim()
+if ($LASTEXITCODE -eq 0 -and $branch -ne 'main' -and -not $PSBoundParameters.ContainsKey('DataRepo')) {
+    $worktrees = & git -C $DataRepo worktree list --porcelain
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not list TurfLab-data worktrees.'
+    }
+
+    foreach ($line in $worktrees) {
+        if ($line.StartsWith('worktree ')) {
+            $worktreePath = $line.Substring('worktree '.Length)
+        }
+        if ($line -ceq 'branch refs/heads/main') {
+            $DataRepo = $worktreePath
+            $root = (Resolve-Path -LiteralPath $DataRepo).Path
+            $branch = (& git -C $DataRepo branch --show-current).Trim()
+            break
+        }
+    }
+}
 if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') {
     throw "TurfLab-data must be checked out on main before AI reads it (current: '$branch')."
 }
