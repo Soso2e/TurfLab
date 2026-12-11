@@ -1,0 +1,86 @@
+# Research Studio v1 (#173)
+
+Initial isolated research increment, reusing `StrategySpec`, `evaluateStrategies`, existing time-series forecast caches and the existing archive loader. The plan is a versioned JSON contract shared by human and AI clients. No live purchase, deployment or runtime database operations.
+
+## Plan format
+
+```json
+{
+  "version": "research-studio-v1",
+  "modelIds": ["B13", "B13v3Ex"],
+  "selections": ["none", "existing", "model"],
+  "targetRates": [100, 50, 20, 10],
+  "from": "2026-11-01",
+  "to": "2026-11-30"
+}
+```
+
+From a clean TurfLab checkout:
+
+```sh
+npx tsx scripts/boatrace-research-studio.ts plan --plan plan.json
+npx tsx scripts/boatrace-research-studio.ts run --plan plan.json --data <TurfLab-data> --cache <existing-strategy-backtest> --out <new-private-directory>
+```
+
+The output parent must already exist; the output directory must not exist and must be outside both Git checkouts and the cache. Store plan.json outside the code checkout (clean status required). The existing dataset loader uses Windows PowerShell and syncs the data checkout before reading. Pass `--historical` only for exploratory replay with historical assumptions. Cache report must have a matching forecastFileHash. JSON results include per-strategy results, input hash, source code/data revision and experiment identity.
+
+This is a retrospective tool, not a holdout or prospective approval. Existing model gates remain intact. The existing payout schema only certifies trifecta, and existing StrategySpec is fixed at 200 yen per race. Exacta/trio and variable ticket counts require a separate audited data/settlement extension; do not report them as supported yet.
+
+## Web UI
+
+Open `/boatrace/studio` from the authenticated competition navigation. Set model IDs, selection modes, target rates, and dates; export the JSON plan. Run the local CLI and import its report.json to inspect per-strategy results. The file-based workflow remains available. The local development server also proxies the research gateway described below. No raw race data is uploaded by the page.
+
+## Next increments
+
+Connect the job journal to the canonical Experiment Registry (#159), multi-run comparison, approved remote access for Muse, and expand ticket types only after payout evidence and evaluation contracts are established. Preserve independent holdouts. No Muse connection, real-data execution or production deployment is claimed.
+
+
+## Local research gateway (increment 2)
+
+The job journal is operational metadata for this gateway, not a replacement canonical research registry. Each agent uses the same plan contract with a separate authenticated identity. A designated audit identity can read all job summaries but cannot submit or cancel. This gateway is intentionally retrospective only.
+
+### Operator setup
+
+Create an empty private research workspace outside the code/data/cache directories. Create an identities JSON file outside the Git checkouts, with a separately generated random token per client (at least 32 URL-safe characters). Keep that file private; do not commit it, share the audit token with research agents, or reuse runtime API keys. Example schema (placeholders are not usable tokens):
+
+```json
+[
+  {"actor":"claude","token":"REPLACE_WITH_RANDOM_TOKEN"},
+  {"actor":"muse","token":"REPLACE_WITH_ANOTHER_RANDOM_TOKEN"},
+  {"actor":"auditor","token":"REPLACE_WITH_AUDIT_TOKEN","audit":true}
+]
+```
+
+Generate tokens locally with e.g. `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+
+```sh
+npm run boatrace:studio-server -- --data DATA_CHECKOUT --cache FROZEN_BACKTEST_DIR --root PRIVATE_WORKSPACE --identities PRIVATE_IDENTITIES_JSON
+```
+
+The server binds to 127.0.0.1:8792 only. The existing evaluator reads/synchronizes the operator-selected data checkout using its Windows loader; no arbitrary paths or shell commands can be supplied by clients. Run from a clean checkout. Data revisions can change between jobs: inspect the returned data/code/cache hashes before comparing. The gateway will halt if the pinned forecast cache changes or a worker fails.
+
+Start `npm run dev` and use the existing authenticated `/boatrace/studio` page. The local Vite proxy forwards `/research/v1` to port 8792; the research key is only held in React state. The gateway is not a production Worker route. The existing production deployment and live ledger are untouched.
+
+### Agent contract
+
+All requests require Authorization: Bearer <research-token>. JSON request bodies require Content-Type: application/json. Base URL is http://127.0.0.1:8792/research/v1.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /catalog | Available models/date coverage, forecast hash, limitations |
+| POST | /validate | Validate submission and count cases, no execution |
+| POST | /jobs | Submit research hypothesis and plan |
+| GET | /jobs | Actor-scoped history (audit sees all) |
+| GET | /jobs/{id} | Status and registered hypothesis |
+| GET | /jobs/{id}/result | Completed aggregate result, without raw records or local paths |
+| POST | /jobs/{id}/cancel | Cancel queued own job |
+
+Submit JSON with requestId, hypothesis and plan (same plan as above). Reusing an ID with the same input is idempotent; a different input is rejected. Use distinct request IDs and hypotheses for distinct research approaches. Statuses: queued, running, completed, failed, cancelled. Use explicit refresh/polling with reasonable intervals. Audit uses its own credentials.
+
+The gateway is single-process, serial execution (one running job, up to 16 active globally, 4 per actor, 1,024 active cases, 256 per plan, 200 total journal records, 367 days per plan). It limits request bodies and request rate. Worker timeout is 10 minutes; failure stops queue processing until operator inspection. Queued cancellation only. Interrupted running jobs are marked failed when the journal is reopened; retry with a new request ID. After abnormal exit or worker interruption, verify no child process remains before removing the private .gateway-lock manually; do not remove it during active execution. Worker stdout/stderr is stored privately in jobs/<id>.worker.log. Journal retention/archive is operator-managed.
+
+### External agents
+
+Muse/Codex/Claude can use the same HTTP contract if an approved client/network route exists. The default listener is not remotely reachable. Do not expose it on the public internet; any remote access requires a separately reviewed authenticated private tunnel/proxy with encrypted transport and separate tokens. No actual Muse connectivity is claimed. No production credentials, real purchase operations, raw record downloads, or arbitrary executable endpoints are provided.
+
+This is an initial local job gateway, not the final distributed worker/registry system. Independent holdout enforcement, cross-process locking beyond the workspace lock, multi-run analytics, distributed execution, real-data load tests, and additional ticket types remain open.

@@ -5,5 +5,5 @@ export default defineConfig({
   plugins: [react()],
   resolve: { preserveSymlinks: true },
   build: { outDir: "../../dist", emptyOutDir: true },
-  server: { host: "127.0.0.1", proxy: { "/api": "http://127.0.0.1:8787" } },
+  server: { host: "127.0.0.1", proxy: { "/api": "http://127.0.0.1:8787", "/research/v1": "http://127.0.0.1:8792" } },
 });
