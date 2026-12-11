@@ -1,5 +1,11 @@
 # PROGRESS.md
 
+## 2026-12-06 モデル間補完性・適性重複・予想一致精度・全見送り特徴・組み合わせ仮想戦略の研究
+
+- 次は独立プロトコル `aptitude-research-20261206/prospective-aptitude-v1` で未使用500R以上の前向きデータを蓄積し（既存156戦略 `prospective-v2` は現在227/500Rで無変更維持）、3〜4モデル適性一致帯と締切前オッズ期待値の結合を検証する。本番購入設定・残高は未変更。
+- [設計・再現手順・実証結果](docs/boatrace-aptitude-synergy.md)。モデル固有適性判定の out-of-sample レコードから、ペアワイズ補完性・適性重複（Jaccard/日次損益相関）・買い目/Top1一致精度・全モデル見送り特徴（反実仮想＋条件過剰濃縮）を分析する `packages/shared/src/aptitude/synergy.ts` と、レースごとに適性モデルを組み合わせる22個の独立仮想戦略（`best-score` / `best-expected` / `weighted-vote` / `prob-pool` / `consensus-2plus` / `consensus-3plus` / `min2-weighted-vote` × 3ポリシー＋無条件対照）を評価する `ensemble.ts` を実装。`boatrace:aptitude synergy` および `forward-report` への組み合わせ戦略・クロスモデル統計統合を追加。
+- 長期4,642R（31日）と実収集アーカイブ905R（12/01〜12/06）の両方で、①適性合議型（`consensus-3plus/positive` 長期88.5%/実収集90.0%、`min2-weighted-vote/avoid-weak` 84.2%/92.3%）が無条件投票（82.2%/86.4%）を一貫して上回る一方、1モデル動的切替（`best-score`/`best-expected`）は下回る、②適性採用モデルの3〜4モデル一致買い目が全モデル対照比で長期+15.0〜+17.6pt・実収集+34.3〜+61.2ptと最も高精度で5モデル以上一致は本命過密で反落する、③`B13Ens-Sel`×`B02`（日次損益相関-0.11、Jaccard 12.8〜31.1%）など異系統ペアに高い補完性がある、④全モデル見送りレースは1号艇1着率42〜46%・万舟率上昇の地雷帯（「イン不安×前半戦」「1号艇展示T下位」が3〜9.7x過剰濃縮、ROI 41〜60%）であることを確認。ただし組み合わせ最高ROIも100%未達のため本番採用は行わない。`prospective-aptitude-v1` をロックし、12/06実開催2Rの前向き締切前キャプチャ・精算レポート動作を確認。
+
 ## 2026-12-05 モデル固有レース適性判定システムの研究・実装
 
 - 次は既存156戦略（`prospective-v2`）を対照群として維持しつつ、独立ディレクトリで `boatrace:aptitude lock/capture/forward-report` による未使用500R以上の前向き検証と、締切前オッズ期待値との結合を検証する。本番購入設定・残高は未変更。
