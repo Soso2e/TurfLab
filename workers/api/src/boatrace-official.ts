@@ -58,6 +58,22 @@ const clock = (date: string, value: string) => {
   return match ? `${date}T${match[1].padStart(2, "0")}:${match[2]}:00+09:00` : null;
 };
 const isBoat = (n: number) => BOATS.some((boat) => n === boat);
+
+export function parseMeetingGrades(page: Page): Record<string, string> {
+  const $ = load(page.html);
+  const grades: Record<string, string> = {};
+  for (const body of $("tbody").toArray()) {
+    const href = $(body).find('a[href*="/race/raceindex?"]').first().attr("href");
+    if (!href) continue;
+    const code = new URL(href, ROOT).searchParams.get("jcd");
+    const grade = $(body).children("tr").first().children("td").toArray()
+      .flatMap(cell => ($(cell).attr("class") ?? "").split(/\s+/))
+      .map(name => /^is-(SG|G[123]|ippan)[ab]?$/i.exec(name)?.[1])
+      .find(Boolean);
+    if (code && /^\d{2}$/.test(code) && grade) grades[code] = grade.toLowerCase() === "ippan" ? "一般" : grade.toUpperCase();
+  }
+  return grades;
+}
 const pageUrl = (page: Page) => new URL(page.evidence.url);
 const dateOf = (page: Page) => pageUrl(page).searchParams.get("hd")?.replace(
   /^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3",
@@ -376,7 +392,35 @@ export function parseResult(page: Page): BoatResult | null {
     return { ...base, status: "official", payouts, special: { per100: special, winning: expected }, refundBoats, finishes };
   if (!expected.length || expected.length !== Object.keys(payouts).length ||
     expected.some((key) => !Object.hasOwn(payouts, key))) return null;
-  return { ...base, status: "official", payouts, refundBoats, finishes, ...(Object.keys(popularity).length ? { popularity } : {}) };
+  const researchPayouts: NonNullable<BoatResult["researchPayouts"]> = {};
+  for (const [kind, label, separator] of [["exacta", "2連単", "-"], ["trio", "3連複", "="]] as const) {
+    const targets = new Set(expected.map(key => {
+      const boats = key.split("-");
+      return kind === "exacta" ? boats.slice(0, 2).join("-") : boats.sort().join("-");
+    }));
+    const group = resultTable.find("tbody").filter((_, item) =>
+      text($(item).find("tr").first().children("td").first().text()) === label).first();
+    const lines: Record<string, number> = {};
+    let valid = true;
+    for (const [index, row] of group.find("tr").toArray().entries()) {
+      const key = text($(row).children("td").eq(index === 0 ? 1 : 0).text()).replace(/\s+/g, "");
+      const yen = text($(row).find(".is-payout1").text());
+      if (!key && !yen) continue;
+      const boats = key.split(separator);
+      if (kind === "trio") boats.sort();
+      const canonical = boats.join("-");
+      const amount = /^¥(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(yen) ? Number(yen.slice(1).replaceAll(",", "")) : NaN;
+      if (!targets.has(canonical) || Object.hasOwn(lines, canonical) || !Number.isSafeInteger(amount) || amount <= 0) {
+        valid = false;
+        break;
+      }
+      lines[canonical] = amount;
+    }
+    if (valid && Object.keys(lines).length === targets.size) researchPayouts[kind] = lines;
+  }
+  return { ...base, status: "official", payouts, refundBoats, finishes,
+    ...(Object.keys(popularity).length ? { popularity } : {}),
+    ...(Object.keys(researchPayouts).length ? { researchPayouts } : {}) };
 }
 
 export class BoatOfficialSource {

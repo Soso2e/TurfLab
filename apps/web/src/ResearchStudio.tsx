@@ -3,6 +3,7 @@ import { parseStudioPlan, expandStudioPlan, STUDIO_VERSION, STUDIO_SELECTIONS } 
 import { TARGET_RATES, type StrategySpec } from "../../../packages/shared/src/boatrace-strategy";
 import { TurfLink } from "./SportNavigation";
 import { StudioJobs } from "./StudioJobs";
+import { StudioExplorer } from "./StudioExplorer";
 
 type ReportRow = { id: string; candidates: number; normal: number; hits: number; hitRate: number | null;
   roi: number | null; net: number; maxLosingStreak: number };
@@ -37,7 +38,7 @@ function downloadPlan(text: string) {
   anchor.href = url; anchor.download = "research-studio-plan.json"; anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export function ResearchStudio() {
+export function ResearchStudio({ token }: { token: string }) {
   const [models, setModels] = useState("B13, B13v3Ex");
   const [selections, setSelections] = useState<StrategySpec["selection"][]>(["none", "existing", "model"]);
   const [rates, setRates] = useState<number[]>([100, 50, 20, 10]);
@@ -52,11 +53,12 @@ export function ResearchStudio() {
     count = expandStudioPlan(plan).length; planText = JSON.stringify(plan, null, 2);
   } catch (err) { planError = err instanceof Error ? err.message : String(err); }
   return <>
-    <div className="page-heading"><div><p className="eyebrow">RESEARCH STUDIO / V1</p>
-      <h1>競艇研究スタジオ</h1><p>共通実験定義・過去データ評価。実購入や本番モデル変更は行いません。</p>
+    <div className="page-heading"><div>
+      <h1>競艇研究スタジオ</h1>
       <TurfLink to="/boatrace">競艇ホームへ戻る</TurfLink></div></div>
+    {token && <StudioExplorer token={token} />}
     <section className="panel">
-      <h2>実験条件</h2>
+      <h2>選別戦略のバックテスト</h2>
       <p>現段階は三連単・既存モデル固有の1〜2点・1R 200円の評価器のみ対応。展示の扱いはキャッシュ済みモデルに依存します。</p>
       <label>モデルID（カンマ区切り）<input value={models} onChange={(e) => setModels(e.target.value)} /></label>
       <fieldset><legend>選定方法</legend>{STUDIO_SELECTIONS.map((s) => <label key={s} className="boat-toggle-check">

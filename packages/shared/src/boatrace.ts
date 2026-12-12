@@ -97,6 +97,8 @@ export interface BoatResult {
   evidence: Evidence;
   status: "official" | "void";
   payouts: Record<string, number>;
+  /** Verified official payouts per 100 yen. Absence denotes unavailable evidence. */
+  researchPayouts?: Partial<Record<"exacta" | "trio", Record<string, number>>>;
   /** Official result popularity by winning trifecta combination; absent for legacy/missing data. */
   popularity?: Record<string, number>;
   special?: { per100: number; winning: string[] };

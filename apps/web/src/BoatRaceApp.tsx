@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   type BoatRecord, type Lane, type Ticket, type settleBoatRace, type summarizeBoatRaces,
 } from "../../../packages/shared/src/boatrace";
@@ -11,7 +11,7 @@ import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
 import { BoatRaceAiPanel } from "./BoatRaceAiPanel";
-import { ResearchStudio } from "./ResearchStudio";
+const ResearchStudio = lazy(() => import("./ResearchStudio").then(module => ({ default: module.ResearchStudio })));
 import {
   filterAndSortBoatRaces,
   formatJstTime,
@@ -686,7 +686,9 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   }
 
   let content: ReactNode;
-  if (path === "/studio") content = <ResearchStudio />;
+  if (path === "/studio") content = <Suspense fallback={<p role="status">研究スタジオを読み込み中</p>}>
+    <ResearchStudio token={token} />
+  </Suspense>;
   else if (loadError) content = <p className="alert" role="alert">{loadError}</p>;
   else if (!data) content = <section className="panel boat-loading" role="status"><p className="boat-muted">競艇データを取得中…</p></section>;
   else if ("race" in data) content = <RacePage detail={data} token={token} onRefresh={() => setRefresh((n) => n + 1)} />;
