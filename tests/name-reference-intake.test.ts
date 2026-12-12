@@ -57,7 +57,8 @@ export function nameReference(): Row {
 }
 
 describe("name-only reference intake (isolated fixtures)", () => {
-  it("researches an existing name-only race and imports a complete free-mode forecast", async () => {
+  // Seven worker ticks include real filesystem I/O and Python subprocesses on Windows CI.
+  it("researches an existing name-only race and imports a complete free-mode forecast", { timeout: 20_000 }, async () => {
     const repo = new MemoryRepository();
     const initial = await importNameReference(repo, nameReference(), NOW);
     const original = await inputPack(repo, str(rows(initial.races)[0], "snapshot_id"), NOW);
