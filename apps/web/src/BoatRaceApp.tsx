@@ -118,6 +118,7 @@ type RaceDetail = {
   revisions: NonNullable<BoatRecord["result"]>[];
 };
 type CollectorStatus = {
+  purchasesPaused?: boolean;
   enabled: boolean;
   lastRun: string | null;
   issue: string | null;
@@ -668,6 +669,16 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
     finally { setBusy(false); }
   }
 
+  async function togglePurchasePause(paused: boolean) {
+    setBusy(true); setControlError("");
+    try {
+      const result = await api<{ purchasesPaused: boolean }>("/purchase-pause", token, paused ? "DELETE" : "POST");
+      setStatus((previous) => previous && { ...previous, purchasesPaused: result.purchasesPaused });
+      setRefresh((n) => n + 1);
+    } catch (err) { setControlError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+
   async function syncPrograms() {
     setSyncing(true); setControlError(""); setSyncNotice("");
     try {
@@ -751,7 +762,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
           <div>
             <p className="eyebrow">BOATRACE DASHBOARD</p>
             <h1>競艇ダッシュボード</h1>
-            <p>30分ごとに最大1レースを選び、展示F補正ありの3連単2点を各100円で仮想購入します。次の巡回から公式結果を確認して精算します。</p>
+            <p>公式結果で仮想購入を精算します。自動購入の稼働中は30分ごとに最大1レース、展示F補正ありの3連単2点を各100円で購入します。</p>
           </div>
         </div>
         <div className="day-summary">
@@ -771,6 +782,10 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
               <strong>{money(bankroll.payout)}</strong>
               <small>累計返還 {money(bankroll.refund)}</small>
             </div>
+            <div>
+              <span>精算済み損益</span>
+              <strong>{money(bankroll.balance + bankroll.pending - bankroll.initial)}</strong>
+            </div>
           </>}
           <div>
             <span>本日の対象</span>
@@ -778,7 +793,8 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
             <small>凍結 {frozenCount}R · 精算 {settledCount}R</small>
           </div>
         </div>
-        {bankroll && bankroll.balance < 200 && (
+        {status?.purchasesPaused && <p className="alert" role="status">新規の仮想購入を一時停止中です。</p>}
+        {bankroll && !status?.purchasesPaused && bankroll.balance < 200 && (
           <p className="alert" role="status">残高不足のため新規の仮想購入を見送っています。</p>
         )}
       </> : <div className="page-heading">
@@ -996,6 +1012,10 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
             {status?.lastRun && ` ／ 最終巡回 ${jst(status.lastRun)} JST`}
           </span>
           {status && <div className="boat-collection-actions">
+            {status.purchasesPaused !== undefined && <button type="button" className="secondary" disabled={busy}
+              onClick={() => { void togglePurchasePause(status.purchasesPaused === true); }}>
+              {status.purchasesPaused ? "仮想購入を再開" : "仮想購入を一時停止"}
+            </button>}
             <button type="button" className="secondary" disabled={syncing} onClick={() => { void syncPrograms(); }}>
               {syncing ? "番組を取得中..." : `${day === today() ? "今日" : day}の番組を取得`}
             </button>

@@ -272,6 +272,12 @@ it("30分に1レースを購入し、再起動後の精算・訂正・残高不�
     expect(await bankroll()).toMatchObject({ stake: 0 });
     expect(alarmTime).toBeLessThan(Date.parse(cutoff) - 145_000);
     vi.setSystemTime(freezeTime);
+    expect(await (await collector.route(request("purchase-pause", "POST"))).json()).toEqual({ purchasesPaused: true });
+    collector = new BoatCollector(state, source);
+    expect(await (await collector.route(request("status"))).json()).toMatchObject({ enabled: true, purchasesPaused: true });
+    await collector.alarm();
+    expect(await bankroll()).toMatchObject({ stake: 0 });
+    expect(await (await collector.route(request("purchase-pause", "DELETE"))).json()).toEqual({ purchasesPaused: false });
     await collector.alarm();
     const saved = (await (await collector.route(request(detail))).json() as { race: BoatRecord }).race.freeze;
     expect(saved?.plans.adjusted.second).toBe(2);
@@ -292,6 +298,7 @@ it("30分に1レースを購入し、再起動後の精算・訂正・残高不�
     await collector.alarm();
     expect(await (await collector.route(request(`races/${date}-12-3`))).json()).toMatchObject({ funded: true });
     expect(await bankroll()).toMatchObject({ balance: 99_600, stake: 400, pending: 400 });
+    await collector.route(request("purchase-pause", "POST"));
     published = payouts(["1-2-4/800"], [[1, 1], [2, 2], [4, 3]], [5]);
     vi.setSystemTime(new Date(`${date}T16:00:00+09:00`));
     await collector.alarm();
@@ -299,6 +306,7 @@ it("30分に1レースを購入し、再起動後の精算・訂正・残高不�
       funded: true, settlements: { adjusted: { net: 700 } }, revisions: [{ payouts: { "1-2-4": 800 } }],
     });
     expect(await bankroll()).toMatchObject({ balance: 100_700, stake: 400, payout: 800, refund: 300, pending: 0 });
+    await collector.route(request("purchase-pause", "DELETE"));
     database.exec("INSERT INTO boat_auto_bets VALUES ('other', 0, 100600, 0, 0)");
     vi.setSystemTime(new Date(`${date}T16:25:00+09:00`));
     source.page.mockClear();

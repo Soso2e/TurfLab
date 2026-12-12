@@ -128,6 +128,7 @@ export class BoatCollector {
   }
 
   private initialize() {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS boat_purchase_pause (id INTEGER PRIMARY KEY)");
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_races (
       id TEXT PRIMARY KEY, date TEXT NOT NULL, body TEXT NOT NULL, cutoff INTEGER NOT NULL,
       capture_next INTEGER NOT NULL, result_next INTEGER NOT NULL
@@ -306,6 +307,10 @@ export class BoatCollector {
     return { initial: INITIAL_BANKROLL, balance, ...totals };
   }
 
+  private purchasesPaused() {
+    return this.sql.exec("SELECT id FROM boat_purchase_pause WHERE id = 1").toArray().length > 0;
+  }
+
   private boughtIn(cycle: number) {
     // Existing hourly purchases keep their original ledger key. Use their
     // cutoff to also count purchases made in the second half of that hour.
@@ -460,7 +465,7 @@ export class BoatCollector {
       if (cycleStart(now.getTime()) !== cycle || !(await this.status()).enabled) return;
       delete race.issue;
       this.state.storage.transactionSync(() => {
-        if (Date.now() >= Date.parse(freeze.cutoff) || this.boughtIn(cycle) ||
+        if (this.purchasesPaused() || Date.now() >= Date.parse(freeze.cutoff) || this.boughtIn(cycle) ||
           this.bankroll().balance < BET_COST || this.row(row.id)?.body !== row.body) return;
         this.sql.exec("INSERT INTO boat_auto_bets (race_id, hour, stake) VALUES (?, ?, ?)", race.id, cycle, BET_COST);
         this.save({ ...race, freeze }, 0, cycle + CYCLE);
@@ -553,7 +558,7 @@ export class BoatCollector {
         await this.program(now, sync);
         this.collection.seed(sync.date, Date.now());
       }
-      if (!this.boughtIn(cycle) && this.bankroll().balance >= BET_COST) {
+      if (!this.purchasesPaused() && !this.boughtIn(cycle) && this.bankroll().balance >= BET_COST) {
         const at = Date.now();
         const capture = this.sql.exec<Row>(`SELECT * FROM boat_races WHERE capture_next > 0
           AND capture_next <= ? AND cutoff > ? AND cutoff < ? ORDER BY cutoff, id LIMIT 1`,
@@ -593,7 +598,7 @@ export class BoatCollector {
           FROM boat_races WHERE capture_next > 0 AND cutoff >= ? AND ?
         UNION ALL SELECT MIN(result_next) FROM boat_races
           WHERE result_next > 0
-      )`, CYCLE, earliestCutoff, this.bankroll().balance >= BET_COST ? 1 : 0).one().due;
+      )`, CYCLE, earliestCutoff, !this.purchasesPaused() && this.bankroll().balance >= BET_COST ? 1 : 0).one().due;
     const nextWake = Math.min(wake ?? Infinity, this.collection.next() ?? Infinity);
     if (!(await this.status()).enabled) return;
     await this.state.storage.put({
@@ -872,8 +877,21 @@ export class BoatCollector {
       const result = await this.importArchive(archive);
       return json(result.body, result.status);
     }
+    if (path === "purchase-pause" && ["POST", "DELETE"].includes(request.method)) {
+      const paused = request.method === "POST";
+      if (paused) {
+        this.sql.exec("INSERT OR IGNORE INTO boat_purchase_pause (id) VALUES (1)");
+      } else {
+        this.sql.exec("DELETE FROM boat_purchase_pause WHERE id = 1");
+        if ((await this.status()).enabled) await this.state.storage.setAlarm(Date.now() + 1000);
+      }
+      return json({ purchasesPaused: this.purchasesPaused() });
+    }
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
-    if (path === "status") return json({ ...await this.status(), shadowExhibition: true, bankroll: this.bankroll() });
+    if (path === "status") return json({
+      ...await this.status(), shadowExhibition: true,
+      purchasesPaused: this.purchasesPaused(), bankroll: this.bankroll(),
+    });
     if (path === "collection/dates") return json({ dates: this.collection.dates() });
     if (path === "collection") {
       const date = url.searchParams.get("date") ?? japanDate();
