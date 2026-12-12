@@ -28,6 +28,20 @@ This is a retrospective tool, not a holdout or prospective approval. Existing mo
 
 ## Web UI
 
+### 条件別の的中・回収率
+
+`/boatrace/studio` の「条件別の的中・回収率」は、本人認証後にCoreの保存データを読み込み、ブラウザで比較する。期間は最大31日ずつ指定できる。
+
+1. **レースを選ぶ**。期間、競艇場、開催グレード、天気、風速、波高、級別・展示タイムの標準偏差で絞り込む。「内訳」で場×グレードや開催日などを並べる。開催グレードは公式日別番組、気象は締切前の取得記録に基づく。
+2. **予想方法を選ぶ**。HydroEnsなど締切前に保存されたモデルを選ぶ。複数モデルを選ぶと、選んだ全モデルの予想がそろったレースを共通の比較対象にする。結果表に使った版を表示する。
+3. **買い方を選ぶ**。保存された3連単予想の先頭1点または2点を各100円で評価。2連単は1・2着、3連複は上位3艇の順不同に写し、同一組み合わせを1点にまとめる。変換後の点数を用いて投入額を計算する。
+
+的中率の分母は通常の公式結果があり、変換後の買い目が全返還でなかったレース。回収率の払戻額には一部・全返還を含める。中止・不成立・特別払戻は探索集計から除外する。回収率は券種別公式払戻が揃った区分に表示し、最大受取の1Rを外した回収率も併記する。
+
+新規に取得する通常結果では2連単・3連複の公式払戻も保存する。旧アーカイブは確定3連単の組み合わせから的中判定できる。「未取得の公式払戻を読み込む」で対象レースの公式ページを順次照合し、保存済み結果との一致を確認できた払戻を画面内に補う。補った金額はブラウザの表示中有効で、台帳への書き込みは行わない。探索で見つけた条件の採用には、別開催での検証が必要。
+
+### 選別戦略のバックテスト
+
 Open `/boatrace/studio` from the authenticated competition navigation. Set model IDs, selection modes, target rates, and dates; export the JSON plan. Run the local CLI and import its report.json to inspect per-strategy results. The file-based workflow remains available. The local development server also proxies the research gateway described below. No raw race data is uploaded by the page.
 
 ## Next increments

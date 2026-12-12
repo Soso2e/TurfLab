@@ -5,7 +5,8 @@ import {
   BOATS, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatCapture, type BoatRecord, type Grade,
 } from "../packages/shared/src/boatrace";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
-import { officialUrl, parseBeforeInfoDetails, parseOdds, parseRacelist, parseResult } from "../workers/api/src/boatrace-official";
+import { officialUrl, parseBeforeInfoDetails, parseMeetingGrades, parseOdds, parseRacelist, parseResult } from "../workers/api/src/boatrace-official";
+import { compareResearch, researchRaces, type ResearchDay } from "../packages/shared/src/boatrace-research-explorer";
 
 const date = "2026-11-23";
 const cutoff = `${date}T15:27:00+09:00`;
@@ -50,6 +51,33 @@ function payouts(rows: string[], finishes: [number, number][], refund: number[] 
 }
 
 describe("競艇の凍結・比較・精算", () => {
+  it("公式開催グレードと券種別払戻を別々に取り、締切前予想の共通レースを比較する", () => {
+    const gradeHtml = '<table><tbody><tr><td class="is-G1b"></td><td><a href="/owpc/pc/race/raceindex?jcd=12">住之江</a></td></tr></tbody></table>';
+    const grade = parseMeetingGrades({ html: gradeHtml, evidence: evidence(officialUrl("index", date)) });
+    const payoutTable = payouts(["1-2-3/1,200"], [[1, 1], [2, 2], [3, 3], [4, 4]]);
+    const html = payoutTable.replace("</tbody></table>\n  <table><thead><tr><th>返還", `</tbody>
+      <tbody><tr><td>2連単</td><td>1-2</td><td class="is-payout1">&yen;380</td></tr></tbody>
+      <tbody><tr><td>3連複</td><td>3=1=2</td><td class="is-payout1">&yen;260</td></tr></tbody>
+      </table>\n  <table><thead><tr><th>返還`);
+    const result = parseResult({ html, evidence: evidence(resultUrl) })!;
+    expect(grade).toEqual({ "12": "G1" });
+    expect(result.researchPayouts).toEqual({ exacta: { "1-2": 380 }, trio: { "1-2-3": 260 } });
+    const prediction = { version: "v1", tickets: ["1-2-3", "2-1-3"] };
+    const forecast = { raceId: race.id, cutoff, frozenAt: freezeTime.toISOString(),
+      inputs: { gradePoints: [4, 2, 3, 1, 3, 4] }, predictions: { a: prediction, b: prediction } };
+    const mirror = { ...race, id: date + "-12-2" };
+    const day: ResearchDay = { date, records: [{ ...race, result }, { ...mirror, result }],
+      shadowPredictions: [forecast, { ...forecast, raceId: mirror.id, frozenAt: new Date(cutoff).toISOString() }],
+      observations: [], grades: grade };
+    const rows = compareResearch(researchRaces([day]), ["a", "b"], ["exacta", "trio"], 2, "meeting");
+    expect(rows[0]).toMatchObject({ candidates: 2, comparable: 1, count: 1, hits: 1, stake: 200, roi: 1.9 });
+    expect(rows[1]).toMatchObject({ hits: 1, stake: 100, roi: 2.6 });
+    expect(rows[4]?.label).toBe("住之江 G1");
+    const old = { ...result, researchPayouts: undefined };
+    day.records[0] = { ...race, result: old };
+    expect(compareResearch(researchRaces([day]), ["a"], ["trio"], 2, "meeting")[0])
+      .toMatchObject({ hits: 1, missing: 1, roi: null });
+  });
   it("公式級別を保持して展示Fだけ補正し、2連単と3連単の同オッズを艇番順に処理する", () => {
     const lock = freezeBoatRace(race, capture(), freezeTime);
     expect(lock.entries.map((row) => row.grade_adjusted)).toEqual(["A1", "A2", "A2", "B1", "A2", "A1"]);
