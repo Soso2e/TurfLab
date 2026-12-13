@@ -162,6 +162,9 @@ export class BoatCollector {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_shadow_models (
       date TEXT PRIMARY KEY, body TEXT NOT NULL
     )`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_research_grades (
+      date TEXT PRIMARY KEY, grades TEXT NOT NULL, fetched_at INTEGER NOT NULL
+    )`);
     this.ai.initialize();
   }
 
@@ -729,6 +732,18 @@ export class BoatCollector {
     };
   }
 
+  private toResearchObservation(row: ReturnType<BoatOfficialCollection["observations"]>[number]) {
+    if (row.kind !== "beforeinfo" || row.phase !== "pre-cutoff") return null;
+    if (!row.weather && !row.entries.length && !Object.keys(row.times).length) return null;
+    return {
+      raceId: row.raceId,
+      at: row.evidence.fetchedAt,
+      ...(row.weather ? { weather: row.weather } : {}),
+      ...(row.entries.length ? { entries: row.entries } : {}),
+      ...(Object.keys(row.times).length ? { times: row.times } : {}),
+    };
+  }
+
   private researchDay(date: string): ResearchDay {
     const records = Array.from(this.sql.exec<{ body: string }>(
       "SELECT body FROM boat_races WHERE date = ? ORDER BY cutoff, id", date,
@@ -736,26 +751,106 @@ export class BoatCollector {
     const shadowPredictions = Array.from(this.sql.exec<{ body: string }>(
       "SELECT body FROM boat_shadow_predictions WHERE date = ? ORDER BY race_id", date,
     ), row => JSON.parse(row.body) as ShadowPredictionRecord);
-    const observations = this.collection.observations(date).flatMap(row =>
-      row.kind === "beforeinfo" && row.phase === "pre-cutoff" && row.weather
-        ? [{ raceId: row.raceId, at: row.evidence.fetchedAt, weather: row.weather }] : []);
+    const observations = this.collection.observations(date).flatMap(row => {
+      const obs = this.toResearchObservation(row);
+      return obs ? [obs] : [];
+    });
     return { date, records, shadowPredictions, observations, grades: {} };
   }
 
-  private async loadResearchGrades(day: ResearchDay) {
-    const { date, records } = day;
-    const cached = this.researchGrades.get(date);
-    if (cached && cached.expires > Date.now()) day.grades = cached.grades;
-    else if (records.length) {
-      try {
-        day.grades = parseMeetingGrades(await this.source.page(officialUrl("index", date)));
-        if (Object.keys(day.grades).length) {
-          this.researchGrades.delete(date);
-          this.researchGrades.set(date, { grades: day.grades, expires: Date.now() + 60 * MINUTE });
-          if (this.researchGrades.size > 62) this.researchGrades.delete(this.researchGrades.keys().next().value!);
-        }
-      } catch { /* 開催グレードは欠損として表示する。 */ }
+  private researchDays(from: string, to: string): ResearchDay[] {
+    const dates = researchDates(from, to);
+    const days = new Map<string, ResearchDay>(dates.map(date => [date, {
+      date, records: [], shadowPredictions: [], observations: [], grades: {},
+    }]));
+    for (const row of this.sql.exec<{ date: string; body: string }>(
+      "SELECT date, body FROM boat_races WHERE date >= ? AND date <= ? ORDER BY date, cutoff, id", from, to,
+    )) {
+      days.get(row.date)?.records.push(JSON.parse(row.body) as BoatRecord);
     }
+    for (const row of this.sql.exec<{ date: string; body: string }>(
+      "SELECT date, body FROM boat_shadow_predictions WHERE date >= ? AND date <= ? ORDER BY date, race_id", from, to,
+    )) {
+      days.get(row.date)?.shadowPredictions.push(JSON.parse(row.body) as ShadowPredictionRecord);
+    }
+    for (const row of this.sql.exec<{ date: string; body: string }>(
+      `SELECT r.date, o.body FROM boat_official_observations o
+       JOIN boat_races r ON r.id = o.id
+       WHERE r.date >= ? AND r.date <= ? AND o.kind = 'beforeinfo' AND o.phase = 'pre-cutoff'
+       ORDER BY o.id, o.kind, o.phase`,
+      from, to,
+    )) {
+      const parsed = JSON.parse(row.body) as ReturnType<BoatOfficialCollection["observations"]>[number];
+      const obs = this.toResearchObservation(parsed);
+      if (obs) days.get(row.date)?.observations.push(obs);
+    }
+    return dates.map(date => days.get(date)!);
+  }
+
+  private async loadResearchGradesBatch(days: ResearchDay[], signal?: AbortSignal) {
+    const now = Date.now();
+    const today = japanDate(now);
+    const missing: ResearchDay[] = [];
+    for (const day of days) {
+      const cached = this.researchGrades.get(day.date);
+      if (cached && cached.expires > now) {
+        day.grades = cached.grades;
+      } else if (day.records.length) {
+        missing.push(day);
+      }
+    }
+    if (!missing.length) return;
+    const from = missing[0].date;
+    const to = missing[missing.length - 1].date;
+    const dbRows = new Map(this.sql.exec<{ date: string; grades: string; fetched_at: number }>(
+      "SELECT date, grades, fetched_at FROM boat_research_grades WHERE date >= ? AND date <= ?",
+      from, to,
+    ).toArray().map(row => [row.date, row]));
+    const toFetch: ResearchDay[] = [];
+    for (const day of missing) {
+      const stored = dbRows.get(day.date);
+      if (stored) {
+        const grades = JSON.parse(stored.grades) as ResearchDay["grades"];
+        const isPast = day.date < today && Object.keys(grades).length > 0;
+        if (isPast || stored.fetched_at + 60 * MINUTE > now) {
+          day.grades = grades;
+          this.cacheResearchGrades(day.date, grades, now);
+          continue;
+        }
+      }
+      toFetch.push(day);
+    }
+    const CONCURRENCY = 6;
+    for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
+      if (signal?.aborted) return;
+      await Promise.all(toFetch.slice(i, i + CONCURRENCY).map(async day => {
+        try {
+          const grades = await Promise.race([
+            this.source.page(officialUrl("index", day.date)).then(page => parseMeetingGrades(page)),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
+          ]);
+          day.grades = grades;
+          if (Object.keys(grades).length) {
+            const fetchedAt = Date.now();
+            this.cacheResearchGrades(day.date, grades, fetchedAt);
+            this.sql.exec(
+              "INSERT OR REPLACE INTO boat_research_grades (date, grades, fetched_at) VALUES (?, ?, ?)",
+              day.date, JSON.stringify(grades), fetchedAt,
+            );
+          }
+        } catch { /* 開催グレードは欠損として表示する。 */ }
+      }));
+    }
+  }
+
+  private cacheResearchGrades(date: string, grades: ResearchDay["grades"], now: number) {
+    this.researchGrades.delete(date);
+    this.researchGrades.set(date, { grades, expires: now + 60 * MINUTE });
+    if (this.researchGrades.size > 62) this.researchGrades.delete(this.researchGrades.keys().next().value!);
+  }
+
+  private async loadResearchGrades(day: ResearchDay) {
+    await this.loadResearchGradesBatch([day]);
   }
 
   private async verifyResearchPayout(race: BoatRecord | null): Promise<
@@ -944,11 +1039,9 @@ export class BoatCollector {
       let query: ReturnType<typeof parseResearchRequest>;
       try { query = parseResearchRequest(await request.json()); }
       catch (error) { return json({ error: message(error) }, 400); }
-      const days = researchDates(query.from, query.to).map(date => this.researchDay(date));
-      for (const day of days) {
-        if (request.signal.aborted) return json({ error: "研究データの取得が中止されました" }, 408);
-        await this.loadResearchGrades(day);
-      }
+      const days = this.researchDays(query.from, query.to);
+      await this.loadResearchGradesBatch(days, request.signal);
+      if (request.signal.aborted) return json({ error: "研究データの取得が中止されました" }, 408);
       let evaluation = evaluateResearch(researchRaces(days), query);
       const eligible = new Set(evaluation.payoutRaceIds);
       const records = new Map(days.flatMap(day => day.records.map(race => [race.id, race] as const)));

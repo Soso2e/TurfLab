@@ -34,6 +34,11 @@ function discardPayouts(session: ResearchSession, day: StudioDay) {
   for (const race of day.races) session.payouts.delete(race.id);
 }
 
+function sliceSummary(slice: { count: number; hits: number; roi: number | null } | null) {
+  if (!slice) return "—";
+  return `${pct(slice.roi)}（${slice.hits}/${slice.count}R）`;
+}
+
 function ResultCard({ row, breakdown = false }: { row: Row; breakdown?: boolean }) {
   return <article className="studio-card">
     {breakdown && <strong>{row.label}</strong>}
@@ -43,11 +48,26 @@ function ResultCard({ row, breakdown = false }: { row: Row; breakdown?: boolean 
       <div><dt>回収率</dt><dd>{pct(row.roi)}</dd></div>
     </dl>
     <p>{row.hits} / {row.count}R 的中 · 共通予想 {row.comparable} / {row.candidates}R</p>
+    {(row.firstHalf || row.secondHalf) && <p className="boat-muted">
+      前半 {pct(row.firstHalf?.roi ?? null)}（{row.firstHalf?.count ?? 0}R） / 後半 {pct(row.secondHalf?.roi ?? null)}（{row.secondHalf?.count ?? 0}R）
+    </p>}
+    {row.secondTicket && <p className="boat-muted">
+      2点目のみ {sliceSummary(row.secondTicket)}
+    </p>}
+    {row.headBreakdown && <p className="boat-muted">
+      頭同じ2点 {sliceSummary(row.headBreakdown.sameHead)} · 頭違う2点 {sliceSummary(row.headBreakdown.differentHead)}
+    </p>}
     <details><summary>精算と予想版</summary>
       <dl className="studio-detail">
         <dt>投入額 / 受取額</dt><dd>{yen(row.stake)} / {yen(row.returned)}</dd>
         <dt>仮想損益</dt><dd>{yen(row.net)}</dd>
         <dt>最大受取1Rを除いた回収率</dt><dd>{pct(row.trimmedRoi)}</dd>
+        <dt>前半 / 後半回収率</dt><dd>{sliceSummary(row.firstHalf)} / {sliceSummary(row.secondHalf)}</dd>
+        {row.secondTicket && <><dt>2点目だけの限界回収率</dt><dd>{sliceSummary(row.secondTicket)}</dd></>}
+        {row.headBreakdown && <>
+          <dt>頭が同じ2点</dt><dd>{sliceSummary(row.headBreakdown.sameHead)}</dd>
+          <dt>頭が違う2点</dt><dd>{sliceSummary(row.headBreakdown.differentHead)}</dd>
+        </>}
         <dt>未確定 / 不成立等 / 全返還</dt><dd>{row.pending} / {row.excluded} / {row.refunded}R</dd>
         <dt>公式払戻の欠測</dt><dd>{row.missing}R</dd>
         <dt>予想版</dt><dd>{row.versions.join("、") || "—"}</dd>
@@ -320,8 +340,8 @@ export function StudioExplorer({ token }: { token: string }) {
         </select></label>
         <ul className="studio-races">{evaluation.races.map(race => <li key={race.id}>
           <TurfLink to={`/boatrace/races/${race.id}`}>{race.groups.date} {race.groups.venue} {race.number}R</TurfLink>
-          <span>{race.groups.grade} · {race.groups.weather} · 風速 {race.metrics.wind === null ? "—" : `${race.metrics.wind}m`} · 波高 {race.metrics.wave === null ? "—" : `${race.metrics.wave}cm`}</span>
-          <span>級別σ {race.metrics.sigma?.toFixed(3) ?? "—"} · 展示σ {race.metrics.exhibition?.toFixed(3) ?? "—"} · {race.comparable ? "共通予想あり" : "共通予想なし"} · {race.result === "official" ? "公式結果あり" : race.result === "void" ? "不成立" : "結果待ち"}</span>
+          <span>{race.groups.grade} · 1号艇{race.groups.boat1Grade} · A1:{race.groups.a1Count} · 展示F:{race.groups.exhibitionF} · 1号艇ST:{race.groups.boat1St} · {race.groups.boat1ExTop}</span>
+          <span>{race.groups.weather} · 風速 {race.metrics.wind === null ? "—" : `${race.metrics.wind}m`} · 波高 {race.metrics.wave === null ? "—" : `${race.metrics.wave}cm`} · 級別σ {race.metrics.sigma?.toFixed(3) ?? "—"} · 展示σ {race.metrics.exhibition?.toFixed(3) ?? "—"} · {race.comparable ? "共通予想あり" : "共通予想なし"} · {race.result === "official" ? "公式結果あり" : race.result === "void" ? "不成立" : "結果待ち"}</span>
         </li>)}</ul>
         <div className="toolbar">
           <button type="button" disabled={scope.offset === 0} onClick={() => update({ offset: scope.offset - RESEARCH_PAGE_SIZE })}>前のレース</button>
