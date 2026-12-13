@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   evaluateResearch, GROUPS, MAX_RESEARCH_PAYOUT_CHECKS, RESEARCH_DAY_MS, RESEARCH_FILTERS, RESEARCH_PAGE_SIZE, RESEARCH_SORTS, RESEARCH_VERSION,
   researchDates, TICKETS, type Group, type ResearchFilter, type ResearchQuery, type ResearchSort, type StudioDay, type TicketKind,
@@ -15,6 +15,24 @@ const ticketKeys = Object.keys(TICKETS) as TicketKind[];
 const tabs = ["レース条件", "予想方法", "買い方"];
 const ranking = { label: "区分順", hitRate: "的中率順", roi: "回収率順", count: "確定数順" } as const;
 type Row = ReturnType<typeof evaluateResearch>["rows"][number];
+type Payouts = NonNullable<BoatResult["researchPayouts"]>;
+const defaultScope: ResearchQuery = { models: ["HydroEns"], kinds: ticketKeys, limit: 2,
+  group: "meeting", filters: {}, search: "", sort: "cutoff", offset: 0 };
+
+interface ResearchSession {
+  token: string;
+  cache: Map<string, { day: StudioDay; expires: number }>;
+  payouts: Map<string, Payouts>;
+  days: StudioDay[];
+  scope: ResearchQuery;
+  tab: number;
+}
+
+let lastSession: ResearchSession | undefined;
+
+function discardPayouts(session: ResearchSession, day: StudioDay) {
+  for (const race of day.races) session.payouts.delete(race.id);
+}
 
 function ResultCard({ row, breakdown = false }: { row: Row; breakdown?: boolean }) {
   return <article className="studio-card">
@@ -39,18 +57,26 @@ function ResultCard({ row, breakdown = false }: { row: Row; breakdown?: boolean 
 }
 
 export function StudioExplorer({ token }: { token: string }) {
-  const [from, setFrom] = useState(() => dateLabel(today() - 6 * RESEARCH_DAY_MS));
-  const [to, setTo] = useState(() => dateLabel(today()));
-  const [days, setDays] = useState<StudioDay[]>([]);
-  const [payouts, setPayouts] = useState<Map<string, NonNullable<BoatResult["researchPayouts"]>>>(new Map());
-  const [tab, setTab] = useState(0);
-  const [scope, setScope] = useState<ResearchQuery>({ models: ["HydroEns"], kinds: ticketKeys, limit: 2,
-    group: "meeting", filters: {}, search: "", sort: "cutoff", offset: 0 });
+  const [session] = useState<ResearchSession>(() => lastSession?.token === token ? lastSession : {
+    token, cache: new Map(), payouts: new Map(), days: [], scope: defaultScope, tab: 0,
+  });
+  const [initialRange] = useState(() => ({ from: session.days[0]?.date ?? dateLabel(today() - 6 * RESEARCH_DAY_MS),
+    to: session.days.at(-1)?.date ?? dateLabel(today()) }));
+  const [from, setFrom] = useState(initialRange.from);
+  const [to, setTo] = useState(initialRange.to);
+  const [days, setDays] = useState(session.days);
+  const [payouts, setPayouts] = useState(() => new Map(session.payouts));
+  const [tab, setTab] = useState(session.tab);
+  const [scope, setScope] = useState(session.scope);
   const [order, setOrder] = useState<keyof typeof ranking>("label");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => { request.current?.abort(); request.current = null; }, [token]);
+  useEffect(() => {
+    lastSession = session;
+    return () => { request.current?.abort(); request.current = null; };
+  }, [session]);
+  useEffect(() => { session.scope = scope; session.tab = tab; }, [session, scope, tab]);
 
   const races = useMemo(() => days.flatMap(day => day.races), [days]);
   const baseEvaluation = useMemo(() => evaluateResearch(races, scope), [races, scope]);
@@ -86,40 +112,74 @@ export function StudioExplorer({ token }: { token: string }) {
     document.getElementById(`studio-tab-${next}`)?.focus();
   }
 
-  async function load(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  const load = useCallback(async (start: string, end: string, refresh = false) => {
     let dates: string[];
-    try { dates = researchDates(from, to); }
+    try { dates = researchDates(start, end); }
     catch (err) { setError((err as Error).message); return; }
     const controller = new AbortController();
     request.current = controller;
     setError("");
     try {
       const data: StudioDay[] = [];
-      for (const date of dates) {
-        setStatus(`${date} のデータを取得中（${data.length + 1} / ${dates.length}日）`);
+      async function loadDay(date: string) {
+        const cached = session.cache.get(date);
+        if (!refresh && cached && cached.expires > Date.now()) return cached.day;
         const response = await fetch(`/api/boatrace/research-day?date=${date}&view=studio`, {
           headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
         });
         if (!response.ok) throw new Error(`${date} の研究データを取得できません（HTTP ${response.status}）`);
         const day = await response.json() as StudioDay;
         if (day.date !== date || !Array.isArray(day.races)) throw new Error(`${date} の研究データ形式が一致しません`);
-        data.push(day);
+        return day;
+      }
+      for (let index = 0; index < dates.length; index += 4) {
+        setStatus(`研究データを取得中（${data.length} / ${dates.length}日）`);
+        data.push(...await Promise.all(dates.slice(index, index + 4).map(loadDay)));
       }
       if (controller.signal.aborted) return;
+      for (const day of data) {
+        const previous = session.cache.get(day.date);
+        session.cache.delete(day.date);
+        if (previous?.day === day) {
+          session.cache.set(day.date, previous);
+          continue;
+        }
+        if (previous) {
+          const currentResults = new Map(day.races.map(race => [race.id, race.result]));
+          for (const race of previous.day.races) {
+            if (session.payouts.has(race.id) && JSON.stringify(race.result) !== JSON.stringify(currentResults.get(race.id))) {
+              session.payouts.delete(race.id);
+            }
+          }
+        }
+        const settled = day.date < dateLabel(today()) && day.races.length > 0 && day.races.every(race => race.result);
+        session.cache.set(day.date, { day, expires: Date.now() + (settled ? 60 : 5) * 60_000 });
+      }
+      while (session.cache.size > 62) {
+        const oldest = session.cache.keys().next().value!;
+        discardPayouts(session, session.cache.get(oldest)!.day);
+        session.cache.delete(oldest);
+      }
       const found = new Set(data.flatMap(day => day.races.flatMap(race => Object.keys(race.predictions))));
+      const sameData = data.length === session.days.length && data.every((day, index) => day === session.days[index]);
       setScope(previous => {
+        const offset = sameData ? previous.offset : 0;
+        if (!found.size || !previous.models.length) return { ...previous, offset };
         const retained = previous.models.filter(model => found.has(model));
-        return { ...previous, models: retained.length ? retained : [...found].slice(0, 1), filters: {}, contrast: undefined, offset: 0 };
+        const models = retained.length ? retained : found.has("HydroEns") ? ["HydroEns"] : [...found].slice(0, 1);
+        return { ...previous, models, offset };
       });
+      session.days = data;
       setDays(data);
-      setPayouts(new Map());
+      setPayouts(new Map(session.payouts));
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+      controller.abort();
     } finally {
       if (request.current === controller) setStatus("");
     }
-  }
+  }, [session, token]);
+  useEffect(() => { void load(initialRange.from, initialRange.to); }, [initialRange, load]);
 
   async function readPayouts() {
     const controller = new AbortController();
@@ -142,12 +202,16 @@ export function StudioExplorer({ token }: { token: string }) {
     } finally {
       if (request.current === controller) {
         setStatus("");
-        if (acquired.size) setPayouts(previous => new Map([...previous, ...acquired]));
+        if (acquired.size) {
+          for (const [id, values] of acquired) session.payouts.set(id, values);
+          setPayouts(new Map(session.payouts));
+        }
       }
     }
   }
 
   const hasResults = days.length > 0 && scope.models.length > 0 && scope.kinds.length > 0;
+  const rangeApplied = from === days[0]?.date && to === days.at(-1)?.date;
   const verified = baseEvaluation.payoutRaceIds.filter(id => payouts.has(id));
   const apiQuery = { version: RESEARCH_VERSION, from: days[0]?.date, to: days.at(-1)?.date, ...scope, offset: 0,
     ...(verified.length ? { verifyPayouts: verified.slice(0, MAX_RESEARCH_PAYOUT_CHECKS) } : {}) };
@@ -160,10 +224,10 @@ export function StudioExplorer({ token }: { token: string }) {
         onClick={() => setTab(index)} onKeyDown={handleTabKey}>{label}</button>)}
     </div>
     <div id="studio-panel-0" role="tabpanel" aria-labelledby="studio-tab-0" hidden={tab !== 0}>
-      <form className="studio-fields" onSubmit={event => void load(event)}>
+      <form className="studio-fields" onSubmit={event => { event.preventDefault(); void load(from, to, rangeApplied); }}>
         <label>開始日<input type="date" required value={from} onChange={e => setFrom(e.target.value)} /></label>
         <label>終了日<input type="date" required value={to} onChange={e => setTo(e.target.value)} /></label>
-        <button type="submit" className="primary" disabled={!!status}>レースを読み込む</button>
+        <button type="submit" className="primary" disabled={!!status}>{rangeApplied ? "最新データに更新" : "期間を適用"}</button>
       </form>
       {days.length > 0 && <>
         <label>レース検索<input type="search" maxLength={80} value={scope.search} placeholder="例　蒲郡 8R"
@@ -172,6 +236,7 @@ export function StudioExplorer({ token }: { token: string }) {
           <div className="studio-fields">{RESEARCH_FILTERS.map(key => <label key={key}>{GROUPS[key]}
             <select value={scope.filters[key] ?? ""} onChange={e => changeFilter(key, e.target.value)}>
               <option value="">すべて</option>
+              {scope.filters[key] && !options[key].includes(scope.filters[key]) && <option>{scope.filters[key]}</option>}
               {options[key].map(value => <option key={value}>{value}</option>)}
             </select>
           </label>)}</div>

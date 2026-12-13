@@ -1031,7 +1031,9 @@ export class TurfCoordinator {
       }
     };
     // Research takes a synchronous read snapshot before looking up official data.
-    if (request.method === "POST" && new URL(request.url).pathname === "/api/boatrace/research-query") return handle();
+    const path = new URL(request.url).pathname;
+    if ((request.method === "POST" && path === "/api/boatrace/research-query") ||
+      (request.method === "GET" && path === "/api/boatrace/research-day")) return handle();
     const task = this.queue.then(handle);
     this.queue = task.then(
       () => {},

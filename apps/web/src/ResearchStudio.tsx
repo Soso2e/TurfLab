@@ -56,7 +56,7 @@ export function ResearchStudio({ token }: { token: string }) {
     <div className="page-heading"><div>
       <h1>競艇研究スタジオ</h1>
       <TurfLink to="/boatrace">競艇ホームへ戻る</TurfLink></div></div>
-    {token && <StudioExplorer token={token} />}
+    {token && <StudioExplorer key={token} token={token} />}
     <section className="panel">
       <h2>選別戦略のバックテスト</h2>
       <p>現段階は三連単・既存モデル固有の1〜2点・1R 200円の評価器のみ対応。展示の扱いはキャッシュ済みモデルに依存します。</p>
