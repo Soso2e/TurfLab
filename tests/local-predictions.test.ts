@@ -1016,3 +1016,194 @@ it("allows Tokyo (JRA) primary and Kochi (NAR) secondary on JST weekends (#124)"
   expect(report.races.map((r: { track: string }) => r.track)).toEqual(["東京", "東京", "高知"]);
   expect(report.limitations.join(" ")).toContain("対象外競馬場を除外");
 });
+
+it("falls back to Oi on JST weekdays when Sonoda is not held and skips when neither is held (#188)", async () => {
+  const monday = "2026-12-14"; // Monday
+  const sunday = "2026-12-13"; // Sunday
+
+  // Unit policy checks
+  const withSonoda = autoTrackPolicy(monday, ["園田", "大井"]);
+  expect(withSonoda.priority).toEqual(["園田"]);
+  expect(withSonoda.skip_discovery).toBe(false);
+  expect(isAllowedAutoTrack("園田", "NAR", monday, withSonoda)).toBe(true);
+  expect(isAllowedAutoTrack("大井", "NAR", monday, withSonoda)).toBe(false);
+
+  const withOiOnly = autoTrackPolicy(monday, ["大井", "名古屋"]);
+  expect(withOiOnly.priority).toEqual(["大井"]);
+  expect(withOiOnly.skip_discovery).toBe(false);
+  expect(isAllowedAutoTrack("大井", "NAR", monday, withOiOnly)).toBe(true);
+  expect(isAllowedAutoTrack("大井競馬場", "NAR", monday, withOiOnly)).toBe(true);
+  expect(isAllowedAutoTrack("名古屋", "NAR", monday, withOiOnly)).toBe(false);
+  expect(isAllowedAutoTrack("園田", "NAR", monday, withOiOnly)).toBe(false);
+
+  const withNeither = autoTrackPolicy(monday, ["川崎", "名古屋"]);
+  expect(withNeither.priority).toEqual([]);
+  expect(withNeither.skip_discovery).toBe(true);
+
+  const unverified = autoTrackPolicy(monday, null);
+  expect(unverified.priority).toEqual(["園田"]);
+  expect(unverified.skip_discovery).toBe(false);
+  expect(isAllowedAutoTrack("大井", "NAR", monday, unverified)).toBe(false);
+
+  // Weekend policy remains unchanged regardless of weekdayVenues
+  const weekendPolicy = autoTrackPolicy(sunday, ["大井"]);
+  expect(weekendPolicy.priority).toEqual(["東京", "高知"]);
+  expect(weekendPolicy.skip_discovery).toBe(false);
+
+  const makeTopHtml = (babaCodes: string[]) =>
+    `<html><body>${babaCodes
+      .map((code) => `<a href="/KeibaWeb/TodayRaceInfo/RaceList?k_raceDate=2026%2F12%2F14&amp;k_babaCode=${code}">場</a>`)
+      .join("")}</body></html>`;
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const now = new Date("2026-12-14T01:00:00Z"); // 2026-12-14 10:00 JST (Monday)
+  vi.setSystemTime(now);
+
+  // Case 1: Sonoda not held, Oi held -> Oi selected, other tracks excluded
+  {
+    const home = await mkdtemp(path.join(tmpdir(), "turflab-oi-fallback-"));
+    const prompts: string[] = [];
+    const infer = vi.fn(async (_dir: string, prompt: string) => {
+      prompts.push(prompt);
+      return {
+        races: [
+          {
+            track: "大井", jurisdiction: "NAR", race_name: "大井メイン", race_no: 11,
+            race_key_human: "2026-12-14|大井|11R",
+            scheduled_start_at_jst: "2026-12-14T20:10:00+09:00",
+            distance_m: 1600, surface: "ダート",
+            horses: [{ horse_number: 1, horse_name: "オオイホース", jockey: "矢野貴之", status: "active" }],
+            research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=20", headcount: 1 },
+          },
+          {
+            track: "名古屋", jurisdiction: "NAR", race_name: "名古屋除外", race_no: 11,
+            race_key_human: "2026-12-14|名古屋|11R",
+            scheduled_start_at_jst: "2026-12-14T16:30:00+09:00",
+            distance_m: 1500, surface: "ダート",
+            horses: [{ horse_number: 1, horse_name: "ナゴヤホース", jockey: "岡部誠", status: "active" }],
+            research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=24", headcount: 1 },
+          },
+        ],
+        limitations: [],
+      };
+    });
+    const mockFetch = (async () => new Response(makeTopHtml(["20", "24"]), { status: 200 })) as unknown as typeof fetch;
+    const api = vi.fn(async (url: string): Promise<Row> => (url === "/daily-state" ? { races: [] } : {}));
+    const worker = new LocalPredictionWorker(
+      home, api, "", "fixture", infer,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      mockFetch,
+    );
+    await worker.init();
+    await worker.tick(now);
+
+    expect(prompts.find((p) => p.includes("対象競馬場は大井競馬（NAR）のみ"))).toBeDefined();
+    const dailyDir = path.join(home, "exchange", "daily", monday);
+    const files = await readdir(dailyDir);
+    expect(files).toHaveLength(1);
+    const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
+    expect(report.races.map((r: { track: string }) => r.track)).toEqual(["大井"]);
+    expect(report.limitations.join(" ")).toContain("対象外競馬場を除外");
+  }
+
+  // Case 2: Both Sonoda (27) and Oi (20) held -> Sonoda only, Oi excluded
+  {
+    const home = await mkdtemp(path.join(tmpdir(), "turflab-sonoda-priority-"));
+    const prompts: string[] = [];
+    const infer = vi.fn(async (_dir: string, prompt: string) => {
+      prompts.push(prompt);
+      return {
+        races: [
+          {
+            track: "大井", jurisdiction: "NAR", race_name: "大井除外", race_no: 11,
+            race_key_human: "2026-12-14|大井|11R",
+            scheduled_start_at_jst: "2026-12-14T20:10:00+09:00",
+            distance_m: 1600, surface: "ダート",
+            horses: [{ horse_number: 1, horse_name: "オオイ", jockey: "矢野貴之", status: "active" }],
+            research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=20", headcount: 1 },
+          },
+          {
+            track: "園田", jurisdiction: "NAR", race_name: "園田メイン", race_no: 11,
+            race_key_human: "2026-12-14|園田|11R",
+            scheduled_start_at_jst: "2026-12-14T16:15:00+09:00",
+            distance_m: 1400, surface: "ダート",
+            horses: [{ horse_number: 1, horse_name: "ソノダ", jockey: "吉村智洋", status: "active" }],
+            research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=27", headcount: 1 },
+          },
+        ],
+        limitations: [],
+      };
+    });
+    const mockFetch = (async () => new Response(makeTopHtml(["20", "27"]), { status: 200 })) as unknown as typeof fetch;
+    const api = vi.fn(async (url: string): Promise<Row> => (url === "/daily-state" ? { races: [] } : {}));
+    const worker = new LocalPredictionWorker(
+      home, api, "", "fixture", infer,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      mockFetch,
+    );
+    await worker.init();
+    await worker.tick(now);
+
+    expect(prompts.find((p) => p.includes("対象競馬場は園田競馬（NAR）のみ"))).toBeDefined();
+    const dailyDir = path.join(home, "exchange", "daily", monday);
+    const files = await readdir(dailyDir);
+    const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
+    expect(report.races.map((r: { track: string }) => r.track)).toEqual(["園田"]);
+  }
+
+  // Case 3: Neither Sonoda nor Oi held -> discovery skipped without calling infer
+  {
+    const home = await mkdtemp(path.join(tmpdir(), "turflab-neither-skip-"));
+    const infer = vi.fn(async () => ({ races: [], limitations: [] }));
+    const mockFetch = (async () => new Response(makeTopHtml(["21", "24"]), { status: 200 })) as unknown as typeof fetch;
+    const api = vi.fn(async (url: string): Promise<Row> => (url === "/daily-state" ? { races: [] } : {}));
+    const worker = new LocalPredictionWorker(
+      home, api, "", "fixture", infer,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      mockFetch,
+    );
+    await worker.init();
+    await worker.tick(now);
+
+    expect(infer).not.toHaveBeenCalled();
+    const files = await readdir(path.join(home, "exchange", "daily", monday)).catch(() => []);
+    expect(files).toHaveLength(0);
+  }
+
+  // Case 4: Venue schedule fetch fails -> do not expand beyond Sonoda
+  {
+    const home = await mkdtemp(path.join(tmpdir(), "turflab-unverified-weekday-"));
+    const prompts: string[] = [];
+    const infer = vi.fn(async (_dir: string, prompt: string) => {
+      prompts.push(prompt);
+      return {
+        races: [
+          {
+            track: "大井", jurisdiction: "NAR", race_name: "大井除外", race_no: 11,
+            race_key_human: "2026-12-14|大井|11R",
+            scheduled_start_at_jst: "2026-12-14T20:10:00+09:00",
+            distance_m: 1600, surface: "ダート",
+            horses: [{ horse_number: 1, horse_name: "オオイ", jockey: "矢野貴之", status: "active" }],
+            research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=20", headcount: 1 },
+          },
+        ],
+        limitations: [],
+      };
+    });
+    const mockFetch = (async () => new Response("error", { status: 503 })) as unknown as typeof fetch;
+    const api = vi.fn(async (url: string): Promise<Row> => (url === "/daily-state" ? { races: [] } : {}));
+    const worker = new LocalPredictionWorker(
+      home, api, "", "fixture", infer,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      mockFetch,
+    );
+    await worker.init();
+    await worker.tick(now);
+
+    expect(prompts.find((p) => p.includes("対象競馬場は園田競馬（NAR）のみ"))).toBeDefined();
+    const dailyDir = path.join(home, "exchange", "daily", monday);
+    const files = await readdir(dailyDir);
+    const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
+    expect(report.races).toEqual([]);
+  }
+});

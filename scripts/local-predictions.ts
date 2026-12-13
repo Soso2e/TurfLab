@@ -112,6 +112,7 @@ try {
     strategyRulesPath,
     rulesDir,
     isPaused,
+    fetch,
   );
   await worker.init();
   let stopping = false;

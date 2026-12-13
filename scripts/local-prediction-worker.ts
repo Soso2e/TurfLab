@@ -53,7 +53,7 @@ import { applySameDayPaceAdjustment, summarizeSameDayBias } from "../packages/sh
 import { NAR_BABA_CODES, normalizeTrackName } from "../packages/shared/src/course-catalog";
 import { aiDiscretionaryPlan, AI_DAY_CAP_YEN } from "./ai-discretionary-plan";
 import { evaluateTrackBias } from "./track-bias-evaluation";
-import { fetchNarOfficialResultDocument, saveNarAllResults, scrapeAllNarResultsForDate } from "./keiba-results-scraper";
+import { fetchNarOfficialResultDocument, fetchNarVenuesForDate, saveNarAllResults, scrapeAllNarResultsForDate } from "./keiba-results-scraper";
 import { COMPACT_FACTORS_SUMMARY, loadCompactRules } from "./prompt-rules";
 
 const FORMAL_COMPONENT_KEYS = [
@@ -152,9 +152,21 @@ const blockedShape = `{blocked:true, reason:理由, missing:[{horse_number:整�
 const BIAS_PREFIX = "[当日傾向] ";
 /** Automatic selection per JST day (race-flow-v2: deeper research on fewer races). */
 export const MAX_AUTO_RACES = 3;
-/** Automatic discovery policy: JST weekdays = Sonoda (NAR), JST weekends = Tokyo (JRA) primary + Kochi (NAR) secondary. */
+/** Automatic discovery policy:
+ * - JST weekdays = Sonoda (NAR) if held, otherwise Oi (NAR) fallback if held, otherwise skip.
+ *   When venue schedule cannot be verified, do not expand beyond Sonoda.
+ * - JST weekends = Tokyo (JRA) primary + Kochi (NAR) secondary.
+ */
 export const WEEKDAY_AUTO_TRACKS = {
   NAR: ["園田"],
+  JRA: [],
+} as const;
+export const WEEKDAY_FALLBACK_OI_TRACKS = {
+  NAR: ["大井"],
+  JRA: [],
+} as const;
+export const EMPTY_AUTO_TRACKS = {
+  NAR: [],
   JRA: [],
 } as const;
 export const WEEKEND_AUTO_TRACKS = {
@@ -163,20 +175,80 @@ export const WEEKEND_AUTO_TRACKS = {
 } as const;
 export const ALLOWED_AUTO_TRACKS = WEEKDAY_AUTO_TRACKS;
 
+export type AutoTrackPolicy = {
+  date_jst: string;
+  is_weekend: boolean;
+  tracks: { readonly NAR: readonly string[]; readonly JRA: readonly string[] };
+  priority: readonly string[];
+  skip_discovery: boolean;
+  reason:
+    | "weekend"
+    | "weekday_sonoda"
+    | "weekday_oi_fallback"
+    | "weekday_no_target_venue"
+    | "weekday_unverified";
+};
+
 export function isJstWeekend(dateJst: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateJst)) return false;
   const dow = new Date(`${dateJst}T00:00:00Z`).getUTCDay();
   return dow === 0 || dow === 6;
 }
 
-export function autoTrackPolicy(dateJst?: string) {
+export function autoTrackPolicy(
+  dateJst?: string,
+  weekdayVenues?: readonly string[] | null,
+): AutoTrackPolicy {
   const day = dateJst ?? jstDate(new Date().toISOString());
   const weekend = isJstWeekend(day);
+  if (weekend) {
+    return {
+      date_jst: day,
+      is_weekend: true,
+      tracks: WEEKEND_AUTO_TRACKS,
+      priority: ["東京", "高知"],
+      skip_discovery: false,
+      reason: "weekend",
+    };
+  }
+  if (weekdayVenues == null) {
+    return {
+      date_jst: day,
+      is_weekend: false,
+      tracks: WEEKDAY_AUTO_TRACKS,
+      priority: ["園田"],
+      skip_discovery: false,
+      reason: "weekday_unverified",
+    };
+  }
+  const normalized = new Set(weekdayVenues.map((v) => normalizeTrackName(v)).filter(Boolean));
+  if (normalized.has("園田")) {
+    return {
+      date_jst: day,
+      is_weekend: false,
+      tracks: WEEKDAY_AUTO_TRACKS,
+      priority: ["園田"],
+      skip_discovery: false,
+      reason: "weekday_sonoda",
+    };
+  }
+  if (normalized.has("大井")) {
+    return {
+      date_jst: day,
+      is_weekend: false,
+      tracks: WEEKDAY_FALLBACK_OI_TRACKS,
+      priority: ["大井"],
+      skip_discovery: false,
+      reason: "weekday_oi_fallback",
+    };
+  }
   return {
     date_jst: day,
-    is_weekend: weekend,
-    tracks: weekend ? WEEKEND_AUTO_TRACKS : WEEKDAY_AUTO_TRACKS,
-    priority: weekend ? (["東京", "高知"] as const) : (["園田"] as const),
+    is_weekend: false,
+    tracks: EMPTY_AUTO_TRACKS,
+    priority: [],
+    skip_discovery: true,
+    reason: "weekday_no_target_venue",
   };
 }
 
@@ -184,12 +256,13 @@ export function isAllowedAutoTrack(
   trackRaw: unknown,
   jurisdictionRaw?: unknown,
   dateJst?: string,
+  policyOverride?: Pick<AutoTrackPolicy, "tracks">,
 ): boolean {
   const track = normalizeTrackName(trackRaw);
   const jur = typeof jurisdictionRaw === "string" ? jurisdictionRaw.trim().toUpperCase() : "";
-  const { tracks } = autoTrackPolicy(dateJst);
-  if ((tracks.NAR as readonly string[]).includes(track)) return jur === "" || jur === "NAR";
-  if ((tracks.JRA as readonly string[]).includes(track)) return jur === "" || jur === "JRA";
+  const { tracks } = policyOverride ?? autoTrackPolicy(dateJst);
+  if (tracks.NAR.includes(track)) return jur === "" || jur === "NAR";
+  if (tracks.JRA.includes(track)) return jur === "" || jur === "JRA";
   return false;
 }
 
@@ -630,6 +703,7 @@ export class LocalPredictionWorker {
     private strategyRulesPath?: string,
     private rulesDir?: string,
     private isPaused?: () => Promise<boolean>,
+    private fetchFn?: typeof fetch,
   ) {
     this.exchange = path.join(home, "exchange");
     this.oddsStore = new OddsStore(home);
@@ -894,13 +968,27 @@ export class LocalPredictionWorker {
       (feedbackNotes.length ? `直近振り返りメモ: ${feedbackNotes.join(" / ")}\n` : "");
     if ((targetUrl || (hour >= 9 && hour < 21)) && today.length < MAX_AUTO_RACES) {
       try {
-        const policy = autoTrackPolicy(day);
+        let weekdayVenues: string[] | null = null;
+        if (!targetUrl && !isJstWeekend(day) && this.fetchFn) {
+          const venues = await fetchNarVenuesForDate(day, this.fetchFn);
+          weekdayVenues = venues ? venues.map((v) => v.trackName) : null;
+        }
+        const policy = autoTrackPolicy(day, weekdayVenues);
         const remainingSlots = targetUrl ? 1 : MAX_AUTO_RACES - today.length;
         const key = targetUrl
           ? `${day}-research-${blobSha(targetUrl)}`
           : `${day}-research-${Math.floor(hour / 3)}`;
+        if (!targetUrl && policy.skip_discovery) {
+          this.jobIssues.push({
+            job: key,
+            reason: `対象日(JST) ${day} は園田・大井ともに非開催のため自動選定をスキップ`,
+          });
+        } else {
+        const selectedWeekdayTrack = policy.priority[0] ?? "園田";
         const trackPolicyPrompt = policy.is_weekend
           ? `対象日(JST) ${day} は土日のため、対象競馬場は東京競馬（JRA）を最優先、高知競馬（NAR）を補助対象とする。東京競馬の候補が不足または非開催の場合のみ、残枠で高知競馬を選定可。園田やその他の中央・地方競馬場はすべて対象外とし、他場のレースで埋めない。`
+          : selectedWeekdayTrack === "大井"
+          ? `対象日(JST) ${day} は平日（園田非開催・大井開催）のため、対象競馬場は大井競馬（NAR）のみ。他の地方競馬場および中央競馬（JRA）はすべて対象外とする。大井競馬の発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。`
           : `対象日(JST) ${day} は平日のため、対象競馬場は園田競馬（NAR）のみ。他の地方競馬場および中央競馬（JRA）はすべて対象外とする。園田競馬の本日の開催がない、または発走60分以上前のレースがない場合は races: [] とし、他場のレースで埋めない。`;
         const document = await this.generate(
           key,
@@ -925,14 +1013,14 @@ recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは�
           const excludedTracks: string[] = [];
           if (!targetUrl) {
             races = races.filter((r) => {
-              if (isAllowedAutoTrack(r.track, r.jurisdiction, day)) return true;
+              if (isAllowedAutoTrack(r.track, r.jurisdiction, day, policy)) return true;
               excludedTracks.push(`${String(r.track ?? "不明")}(${String(r.jurisdiction ?? "不明")})`);
               return false;
             });
             if (policy.is_weekend) {
               const priorityRank = (r: Row) => {
                 const t = normalizeTrackName(r.track);
-                const idx = (policy.priority as readonly string[]).indexOf(t);
+                const idx = policy.priority.indexOf(t);
                 return idx >= 0 ? idx : 99;
               };
               races.sort((a, b) => priorityRank(a) - priorityRank(b));
@@ -969,6 +1057,7 @@ recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは�
             `daily/${day}/morning-reference-v${Date.parse(captured)}.json`,
             JSON.stringify(report),
           );
+        }
         }
       } catch (error) {
         this.failedJob(day + "-discovery", error);

@@ -14,6 +14,7 @@ export const COMPACT_FACTORS_SUMMARY =
 
 const TRACK_RULE_FILES: Record<string, string> = {
   園田: "sonoda.md",
+  大井: "oi.md",
   高知: "kochi.md",
   東京: "tokyo.md",
 };

@@ -32,4 +32,15 @@ describe("compact prompt rules routing", () => {
     expect(text).not.toContain("高知競馬ルール");
     expect(text.length + COMPACT_FACTORS_SUMMARY.length).toBeLessThan(2000);
   });
+
+  it("loads Oi + betting + lessons rules for Oi races without other track rules", async () => {
+    const text = await loadCompactRules(RULES_DIR, "大井競馬場");
+    expect(text).toContain("大井競馬ルール");
+    expect(text).toContain("買い目ルール");
+    expect(text).toContain("汎用教訓");
+    expect(text).not.toContain("園田競馬ルール");
+    expect(text).not.toContain("高知競馬ルール");
+    expect(text).not.toContain("東京競馬場ルール");
+    expect(text.length + COMPACT_FACTORS_SUMMARY.length).toBeLessThan(2000);
+  });
 });
