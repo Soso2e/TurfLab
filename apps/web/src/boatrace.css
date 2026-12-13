@@ -382,6 +382,11 @@
 .studio-races li { display: grid; gap: 4px; border-bottom: 1px solid #dbe4e0; padding: 8px 0; }
 .studio-races a { display: flex; align-items: center; min-height: 44px; }
 .studio-races span { font-size: .85rem; }
+.studio-model-picker { display: grid; gap: 8px; margin-bottom: 10px; }
+.studio-model-picker select { min-height: 44px; }
+.studio-model-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.studio-model-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 10px; border-radius: 999px; border: 1px solid #22533f; background: #eef5f1; color: #1a3d2f; font-size: .9rem; cursor: pointer; }
+.studio-model-chip:hover { background: #dcebe3; }
 
 .boat-list-meta {
   display: flex;

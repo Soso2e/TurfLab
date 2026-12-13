@@ -39,16 +39,18 @@ function downloadPlan(text: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export function ResearchStudio({ token }: { token: string }) {
-  const [models, setModels] = useState("B13, B13v3Ex");
+  const [selectedModels, setSelectedModels] = useState<string[]>(["B13", "B13v3Ex"]);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [selections, setSelections] = useState<StrategySpec["selection"][]>(["none", "existing", "model"]);
   const [rates, setRates] = useState<number[]>([100, 50, 20, 10]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [report, setReport] = useState<ReturnType<typeof readReport>>();
   const [error, setError] = useState("");
+  const unselectedModels = availableModels.filter((model) => !selectedModels.includes(model));
   let planText = "", count = 0, planError = "";
   try {
-    const plan = parseStudioPlan({ version: STUDIO_VERSION, modelIds: models.split(/[,\s]+/).filter(Boolean),
+    const plan = parseStudioPlan({ version: STUDIO_VERSION, modelIds: selectedModels,
       selections, targetRates: rates, from, to });
     count = expandStudioPlan(plan).length; planText = JSON.stringify(plan, null, 2);
   } catch (err) { planError = err instanceof Error ? err.message : String(err); }
@@ -56,11 +58,39 @@ export function ResearchStudio({ token }: { token: string }) {
     <div className="page-heading"><div>
       <h1>競艇研究スタジオ</h1>
       <TurfLink to="/boatrace">競艇ホームへ戻る</TurfLink></div></div>
-    {token && <StudioExplorer key={token} token={token} />}
+    {token && <StudioExplorer key={token} token={token} onModelsChange={setAvailableModels} />}
     <section className="panel">
       <h2>選別戦略のバックテスト</h2>
       <p>現段階は三連単・既存モデル固有の1〜2点・1R 200円の評価器のみ対応。展示の扱いはキャッシュ済みモデルに依存します。</p>
-      <label>モデルID（カンマ区切り）<input value={models} onChange={(e) => setModels(e.target.value)} /></label>
+      <div className="studio-model-picker">
+        <label>モデルID（複数選択）
+          <select value="" disabled={unselectedModels.length === 0} onChange={(e) => {
+            const value = e.target.value;
+            if (value && !selectedModels.includes(value)) setSelectedModels((old) => [...old, value]);
+          }}>
+            <option value="">
+              {availableModels.length === 0
+                ? "利用可能なモデルを取得中（条件別ビューから読込）"
+                : unselectedModels.length === 0
+                  ? "利用可能なモデルはすべて選択済み"
+                  : "モデルを追加..."}
+            </option>
+            {unselectedModels.map((model) => <option key={model} value={model}>{model}</option>)}
+          </select>
+        </label>
+        <div className="studio-model-chips" aria-label="選択中のモデルID">
+          {selectedModels.length === 0
+            ? <span className="boat-muted">モデルが選択されていません</span>
+            : selectedModels.map((model) => (
+              <button key={model} type="button" className="studio-model-chip"
+                aria-label={`${model} を解除`}
+                onClick={() => setSelectedModels((old) => old.filter((item) => item !== model))}>
+                {model} ×
+              </button>
+            ))}
+        </div>
+        {selectedModels.length > 0 && <p className="boat-muted">指定中: {selectedModels.join(", ")}</p>}
+      </div>
       <fieldset><legend>選定方法</legend>{STUDIO_SELECTIONS.map((s) => <label key={s} className="boat-toggle-check">
         <input type="checkbox" checked={selections.includes(s)} onChange={(e) => setSelections((old) => e.target.checked ? [...old, s] : old.filter((v) => v !== s))} />{s}
       </label>)}</fieldset>
