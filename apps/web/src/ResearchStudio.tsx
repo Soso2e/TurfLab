@@ -4,6 +4,7 @@ import { TARGET_RATES, type StrategySpec } from "../../../packages/shared/src/bo
 import { TurfLink } from "./SportNavigation";
 import { StudioJobs } from "./StudioJobs";
 import { StudioExplorer } from "./StudioExplorer";
+import { StudioModelBuilder } from "./StudioModelBuilder";
 
 type ReportRow = { id: string; candidates: number; normal: number; hits: number; hitRate: number | null;
   roi: number | null; net: number; maxLosingStreak: number };
@@ -57,6 +58,7 @@ export function ResearchStudio({ token }: { token: string }) {
       <h1>競艇研究スタジオ</h1>
       <TurfLink to="/boatrace">競艇ホームへ戻る</TurfLink></div></div>
     {token && <StudioExplorer key={token} token={token} />}
+    {token && <StudioModelBuilder key={`builder-${token}`} token={token} />}
     <section className="panel">
       <h2>選別戦略のバックテスト</h2>
       <p>現段階は三連単・既存モデル固有の1〜2点・1R 200円の評価器のみ対応。展示の扱いはキャッシュ済みモデルに依存します。</p>
