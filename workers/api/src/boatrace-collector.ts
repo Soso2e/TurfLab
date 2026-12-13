@@ -20,6 +20,7 @@ import {
 } from "../../../packages/shared/src/boatrace-hydro";
 import { selectHydroEnsRace, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
 import { evaluateResearch, parseResearchRequest, researchDates, researchRaces, type ResearchDay } from "../../../packages/shared/src/boatrace-research-explorer";
+import { extractBuilderDay } from "../../../packages/shared/src/boatrace-model-builder";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseKimarite, parseOdds,
   parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
@@ -1150,6 +1151,7 @@ export class BoatCollector {
       try { researchDates(date, date); }
       catch (error) { return json({ error: message(error) }, 400); }
       const day = this.researchDay(date);
+      if (url.searchParams.get("view") === "builder") return json(extractBuilderDay(day));
       await this.loadResearchGrades(day);
       if (url.searchParams.get("view") === "studio") return json({ date, races: researchRaces([day]) });
       return json(day);
