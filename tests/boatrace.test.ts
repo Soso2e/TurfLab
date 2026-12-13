@@ -6,7 +6,7 @@ import {
 } from "../packages/shared/src/boatrace";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
 import { officialUrl, parseBeforeInfoDetails, parseMeetingGrades, parseOdds, parseRacelist, parseResult } from "../workers/api/src/boatrace-official";
-import { compareResearch, researchRaces, type ResearchDay } from "../packages/shared/src/boatrace-research-explorer";
+import { compareResearch, evaluateResearch, parseResearchRequest, RESEARCH_VERSION, researchRaces, type ResearchDay } from "../packages/shared/src/boatrace-research-explorer";
 
 const date = "2026-11-23";
 const cutoff = `${date}T15:27:00+09:00`;
@@ -77,6 +77,35 @@ describe("競艇の凍結・比較・精算", () => {
     day.records[0] = { ...race, result: old };
     expect(compareResearch(researchRaces([day]), ["a"], ["trio"], 2, "meeting")[0])
       .toMatchObject({ hits: 1, missing: 1, roi: null });
+  });
+
+  it("比較軸だけを変更し、検索・並び替え・条件差の分母を揃える", () => {
+    const result = parseResult({ html: payouts(["1-2-3/1,200"], [[1, 1], [2, 2], [3, 3], [4, 4]]), evidence: evidence(resultUrl) })!;
+    const records = [1, 2, 3, 4].map(number => ({ ...race, id: `${date}-12-${number}`, number, result }));
+    const forecast = (record: BoatRecord, tickets: string[], frozenAt = freezeTime.toISOString()) => ({
+      raceId: record.id, cutoff, frozenAt, inputs: { gradePoints: [4, 2, 3, 1, 3, 4] }, predictions: { a: { version: "v1", tickets } },
+    });
+    const weather = (name: string, windSpeedM: number) => ({ weather: name, windSpeedM,
+      windDirection: null, temperatureC: null, waterTemperatureC: null, waveCm: null });
+    const observations = [
+      { raceId: records[0].id, at: freezeTime.toISOString(), weather: weather("晴", 2) },
+      { raceId: records[1].id, at: freezeTime.toISOString(), weather: weather("雨", 7) },
+      { raceId: records[3].id, at: freezeTime.toISOString(), weather: weather("晴", 8) },
+      { raceId: records[0].id, at: cutoff, weather: weather("雨", 9) },
+    ];
+    const days = [{ date, records, observations, grades: { "12": "G1" }, shadowPredictions: [
+      forecast(records[0], ["1-2-3", "1-2-4"]), forecast(records[1], ["2-1-3", "2-1-4"]),
+      forecast(records[2], ["2-1-3"]), forecast(records[3], ["1-2-3"], cutoff),
+    ] }];
+    const input = { version: RESEARCH_VERSION, from: date, to: date, models: ["a"], kinds: ["trifecta"], limit: 2,
+      group: "weather", filters: { weather: "晴", grade: "G1" }, contrast: "weather", search: "住之江 Ｇ１", sort: "wind" };
+    const evaluated = evaluateResearch(researchRaces(days), parseResearchRequest(input));
+    expect(evaluated.races.map(row => row.number)).toEqual([4, 1]);
+    expect(evaluated.contrasts[0]).toMatchObject({ selected: { candidates: 2, comparable: 1, hits: 1, count: 1, roi: 6 },
+      reference: { candidates: 1, comparable: 1, hits: 0, count: 1, roi: 0 }, hitRateDelta: 1, roiDelta: 6 });
+    expect(() => parseResearchRequest({ ...input, from: "2026-11-31" })).toThrow();
+    expect(() => parseResearchRequest({ ...input, contrast: "wind" })).toThrow();
+    expect(() => parseResearchRequest({ ...input, group: "__proto__" })).toThrow();
   });
   it("公式級別を保持して展示Fだけ補正し、2連単と3連単の同オッズを艇番順に処理する", () => {
     const lock = freezeBoatRace(race, capture(), freezeTime);

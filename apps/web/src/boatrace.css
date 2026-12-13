@@ -357,6 +357,32 @@
   accent-color: #115778;
 }
 
+.studio-explorer { min-width: 0; }
+.studio-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 14px; }
+.studio-tabs button { min-height: 44px; padding-inline: 4px; }
+.studio-tabs [aria-selected="true"] { background: #22533f; border-color: #22533f; color: white; }
+.studio-fields, .studio-cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); }
+.studio-fields { align-items: end; margin: 10px 0; }
+.studio-fields label { min-width: 0; }
+.studio-explorer :is(input:not([type="checkbox"]), select, textarea) { width: 100%; min-width: 0; }
+.studio-explorer :is(select, input:not([type="checkbox"]), summary, button) { min-height: 44px; }
+.studio-explorer summary { align-content: center; cursor: pointer; }
+.studio-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.studio-checks label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin: 0; cursor: pointer; }
+.studio-checks input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: #22533f; }
+.studio-results { border-top: 1px solid #dbe4e0; margin-top: 16px; padding-top: 12px; }
+.studio-cards { margin: 10px 0; }
+.studio-card { min-width: 0; border: 1px solid #dbe4e0; border-radius: 10px; padding: 12px; overflow-wrap: anywhere; }
+.studio-card h4, .studio-card p { margin: 0 0 6px; }
+.studio-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.studio-metrics dd { margin: 0; font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.studio-detail { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin: 0; font-size: .85rem; }
+.studio-detail dd { margin: 0; text-align: right; }
+.studio-races { list-style: none; margin: 8px 0; padding: 0; }
+.studio-races li { display: grid; gap: 4px; border-bottom: 1px solid #dbe4e0; padding: 8px 0; }
+.studio-races a { display: flex; align-items: center; min-height: 44px; }
+.studio-races span { font-size: .85rem; }
+
 .boat-list-meta {
   display: flex;
   flex-wrap: wrap;

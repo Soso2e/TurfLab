@@ -1,6 +1,6 @@
 import { hash } from "../../../packages/shared/src/domain";
 import {
-  BOAT_STAKE, BoatDataMissing, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatExhibition, type BoatRecord,
+  BOAT_STAKE, BoatDataMissing, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatExhibition, type BoatRecord, type BoatResult,
 } from "../../../packages/shared/src/boatrace";
 import {
   freezeB11, reconstructB11, summarizeB11, evaluateCourseGate, type B11ResearchItem, type B11ResearchRecord,
@@ -19,6 +19,7 @@ import {
   fitHydro, HYDRO_ENS_VERSION, HYDRO_VERSION, predictHydro, type HydroFittedModel,
 } from "../../../packages/shared/src/boatrace-hydro";
 import { selectHydroEnsRace, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
+import { evaluateResearch, parseResearchRequest, researchDates, researchRaces, type ResearchDay } from "../../../packages/shared/src/boatrace-research-explorer";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseKimarite, parseOdds,
   parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
@@ -116,6 +117,7 @@ export class BoatCollector {
 
   private readonly collection: BoatOfficialCollection;
   private readonly ai: BoatAiService;
+  private readonly researchGrades = new Map<string, { expires: number; grades: ResearchDay["grades"] }>();
   private historicalSeedDate?: string;
 
   private get sql() {
@@ -727,6 +729,57 @@ export class BoatCollector {
     };
   }
 
+  private researchDay(date: string): ResearchDay {
+    const records = Array.from(this.sql.exec<{ body: string }>(
+      "SELECT body FROM boat_races WHERE date = ? ORDER BY cutoff, id", date,
+    ), row => JSON.parse(row.body) as BoatRecord);
+    const shadowPredictions = Array.from(this.sql.exec<{ body: string }>(
+      "SELECT body FROM boat_shadow_predictions WHERE date = ? ORDER BY race_id", date,
+    ), row => JSON.parse(row.body) as ShadowPredictionRecord);
+    const observations = this.collection.observations(date).flatMap(row =>
+      row.kind === "beforeinfo" && row.phase === "pre-cutoff" && row.weather
+        ? [{ raceId: row.raceId, at: row.evidence.fetchedAt, weather: row.weather }] : []);
+    return { date, records, shadowPredictions, observations, grades: {} };
+  }
+
+  private async loadResearchGrades(day: ResearchDay) {
+    const { date, records } = day;
+    const cached = this.researchGrades.get(date);
+    if (cached && cached.expires > Date.now()) day.grades = cached.grades;
+    else if (records.length) {
+      try {
+        day.grades = parseMeetingGrades(await this.source.page(officialUrl("index", date)));
+        if (Object.keys(day.grades).length) {
+          this.researchGrades.delete(date);
+          this.researchGrades.set(date, { grades: day.grades, expires: Date.now() + 60 * MINUTE });
+          if (this.researchGrades.size > 62) this.researchGrades.delete(this.researchGrades.keys().next().value!);
+        }
+      } catch { /* 開催グレードは欠損として表示する。 */ }
+    }
+  }
+
+  private async verifyResearchPayout(race: BoatRecord | null): Promise<
+    { status: 200; payouts: NonNullable<BoatResult["researchPayouts"]>; evidence: BoatResult["evidence"] } |
+    { status: 404 | 409 | 502; error: string }
+  > {
+    if (!race?.result || race.result.status !== "official" || race.result.special) {
+      return { status: 404, error: "対象の通常結果が保存されていません" };
+    }
+    try {
+      const current = parseResult(await this.source.page(officialUrl("raceresult", race.date, race.venue, race.number)));
+      const saved = race.result;
+      const entries = (payouts: Record<string, number>) => JSON.stringify(Object.entries(payouts).sort());
+      if (!current || current.status !== "official" || current.special ||
+        entries(current.payouts) !== entries(saved.payouts) ||
+        [...current.refundBoats].sort().join(",") !== [...saved.refundBoats].sort().join(",")) {
+        return { status: 409, error: "公式結果が保存済み結果と一致しません" };
+      }
+      return { status: 200, payouts: current.researchPayouts ?? {}, evidence: current.evidence };
+    } catch {
+      return { status: 502, error: "公式払戻を取得できません。時間をおいて再試行してください" };
+    }
+  }
+
   async route(request: Request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\/boatrace\/?/, "");
@@ -887,6 +940,34 @@ export class BoatCollector {
       }
       return json({ purchasesPaused: this.purchasesPaused() });
     }
+    if (path === "research-query" && request.method === "POST") {
+      let query: ReturnType<typeof parseResearchRequest>;
+      try { query = parseResearchRequest(await request.json()); }
+      catch (error) { return json({ error: message(error) }, 400); }
+      const days = researchDates(query.from, query.to).map(date => this.researchDay(date));
+      for (const day of days) {
+        if (request.signal.aborted) return json({ error: "研究データの取得が中止されました" }, 408);
+        await this.loadResearchGrades(day);
+      }
+      let evaluation = evaluateResearch(researchRaces(days), query);
+      const eligible = new Set(evaluation.payoutRaceIds);
+      const records = new Map(days.flatMap(day => day.records.map(race => [race.id, race] as const)));
+      const payoutChecks = [];
+      for (const id of query.verifyPayouts) {
+        if (request.signal.aborted) return json({ error: "研究データの取得が中止されました" }, 408);
+        const race = records.get(id);
+        if (!eligible.has(id) || !race?.result) {
+          payoutChecks.push({ id, status: 400, error: "今回の照合対象に含まれません" });
+          continue;
+        }
+        const check = await this.verifyResearchPayout(race);
+        payoutChecks.push({ id, ...check });
+        if (check.status === 200) race.result.researchPayouts = { ...race.result.researchPayouts, ...check.payouts };
+      }
+      if (payoutChecks.some(check => check.status === 200)) evaluation = evaluateResearch(researchRaces(days), query);
+      return json({ query, emptyDates: days.filter(day => !day.records.length).map(day => day.date),
+        payoutChecks, ...evaluation });
+    }
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
     if (path === "status") return json({
       ...await this.status(), shadowExhibition: true,
@@ -968,42 +1049,22 @@ export class BoatCollector {
     const payoutMatch = path.match(/^research-payouts\/([^/]+)$/);
     if (payoutMatch && request.method === "GET" && ID_PATTERN.test(payoutMatch[1])) {
       const row = this.row(payoutMatch[1]);
-      const race = row ? JSON.parse(row.body) as BoatRecord : null;
-      if (!race?.result || race.result.status !== "official" || race.result.special) {
-        return json({ error: "対象の通常結果が保存されていません" }, 404);
-      }
-      try {
-        const current = parseResult(await this.source.page(officialUrl("raceresult", race.date, race.venue, race.number)));
-        const saved = race.result;
-        const entries = (payouts: Record<string, number>) => JSON.stringify(Object.entries(payouts).sort());
-        if (!current || current.status !== "official" || current.special ||
-          entries(current.payouts) !== entries(saved.payouts) ||
-          [...current.refundBoats].sort().join(",") !== [...saved.refundBoats].sort().join(",")) {
-          return json({ error: "公式結果が保存済み結果と一致しません" }, 409);
-        }
-        return json({ payouts: current.researchPayouts ?? {}, evidence: current.evidence });
-      } catch {
-        return json({ error: "公式払戻を取得できません。時間をおいて再試行してください" }, 502);
-      }
+      const { status, ...body } = await this.verifyResearchPayout(row ? JSON.parse(row.body) as BoatRecord : null);
+      return json(body, status);
     }
-    if (path === "races" || path === "archive" || (path === "research-day" && request.method === "GET")) {
+    if (path === "research-day") {
+      const date = url.searchParams.get("date") ?? japanDate();
+      try { researchDates(date, date); }
+      catch (error) { return json({ error: message(error) }, 400); }
+      const day = this.researchDay(date);
+      await this.loadResearchGrades(day);
+      if (url.searchParams.get("view") === "studio") return json({ date, races: researchRaces([day]) });
+      return json(day);
+    }
+    if (path === "races" || path === "archive") {
       const date = url.searchParams.get("date") ?? japanDate();
       if (!DATE_PATTERN.test(date)) return json({ error: "開催日が不正です" }, 400);
       const rows = this.sql.exec<{ body: string }>("SELECT body FROM boat_races WHERE date = ? ORDER BY cutoff, id", date);
-      if (path === "research-day") {
-        const records = Array.from(rows, row => JSON.parse(row.body) as BoatRecord);
-        const shadowPredictions = this.sql.exec<{ body: string }>(
-          "SELECT body FROM boat_shadow_predictions WHERE date = ? ORDER BY race_id", date,
-        ).toArray().map(row => JSON.parse(row.body) as ShadowPredictionRecord);
-        let grades: Record<string, string> = {};
-        if (records.length) {
-          try { grades = parseMeetingGrades(await this.source.page(officialUrl("index", date))); }
-          catch { /* 保存済みデータで続行し、開催グレードは欠損として集計する。 */ }
-        }
-        return json({ date, records, shadowPredictions, grades, observations: this.collection.observations(date)
-          .filter(row => row.kind === "beforeinfo" && row.phase === "pre-cutoff" && row.weather)
-          .map(row => ({ raceId: row.raceId, at: row.evidence.fetchedAt, weather: row.kind === "beforeinfo" ? row.weather : undefined })) });
-      }
       if (path === "archive") {
         const records = Array.from(rows, (row) => JSON.parse(row.body) as BoatRecord);
         const revisions = this.sql.exec<{ id: string; body: string }>(`SELECT r.id, r.body

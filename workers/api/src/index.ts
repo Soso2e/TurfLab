@@ -563,7 +563,7 @@ export class TurfCoordinator {
     }
   }
   async fetch(request: Request): Promise<Response> {
-    const task = this.queue.then(async () => {
+    const handle = async () => {
       if (!(await authenticated(request, this.env.API_TOKEN)))
         return response({ error: "本人用認証が必要です" }, 401);
       try {
@@ -1029,7 +1029,10 @@ export class TurfCoordinator {
           Number(failure.status),
         );
       }
-    });
+    };
+    // Research takes a synchronous read snapshot before looking up official data.
+    if (request.method === "POST" && new URL(request.url).pathname === "/api/boatrace/research-query") return handle();
+    const task = this.queue.then(handle);
     this.queue = task.then(
       () => {},
       () => {},
