@@ -56,7 +56,7 @@ function ResultCard({ row, breakdown = false }: { row: Row; breakdown?: boolean 
   </article>;
 }
 
-export function StudioExplorer({ token }: { token: string }) {
+export function StudioExplorer({ token, onModelsChange }: { token: string; onModelsChange?: (models: string[]) => void }) {
   const [session] = useState<ResearchSession>(() => lastSession?.token === token ? lastSession : {
     token, cache: new Map(), payouts: new Map(), days: [], scope: defaultScope, tab: 0,
   });
@@ -86,6 +86,12 @@ export function StudioExplorer({ token }: { token: string }) {
       researchPayouts: { ...race.result.researchPayouts, ...supplement } } } : race;
   }), scope) : baseEvaluation, [races, scope, payouts, baseEvaluation]);
   const { availableModels, options, loaded, candidates, rows, contrasts, payoutRaceIds, nextOffset } = evaluation;
+  const onModelsChangeRef = useRef(onModelsChange);
+  onModelsChangeRef.current = onModelsChange;
+  const availableModelsKey = availableModels.join("\0");
+  useEffect(() => {
+    onModelsChangeRef.current?.(availableModelsKey ? availableModelsKey.split("\0") : []);
+  }, [availableModelsKey]);
   const emptyDays = days.filter(day => !day.races.length).map(day => day.date);
   const configuredFilters = RESEARCH_FILTERS.filter(key => Boolean(scope.filters[key]));
   const breakdown = rows.slice(scope.models.length * scope.kinds.length).sort((a, b) => {
