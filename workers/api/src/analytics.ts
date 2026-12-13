@@ -134,6 +134,18 @@ export async function predictionSamples(
   for (const a of adoptions) {
     const p = await get(repo, "predictions", str(a, "prediction_id"));
     const race = await get(repo, "races", str(a, "race_id"));
+    const ev = p.evidence_json && typeof p.evidence_json === "object" && !Array.isArray(p.evidence_json)
+      ? (p.evidence_json as Row)
+      : {};
+    if (
+      p.status !== "locked" ||
+      ev.is_post_start === true ||
+      ev.timing_status === "post_start" ||
+      (p.predicted_at != null && instant(p.predicted_at) >= instant(race.scheduled_start_at))
+    ) {
+      excluded.push({ race_id: race.race_id, reason: "後出し・未ロック予想のため正式評価除外" });
+      continue;
+    }
     const r = results
       .filter((r) => r.race_id === race.race_id)
       .sort((a, b) => num(b, "revision") - num(a, "revision"))[0];
@@ -339,10 +351,19 @@ export async function saveReview(
     result.race_id === p.race_id && result.official_status === "official",
     "採用予想と公式結果を指定してください",
   );
+  const predEvidence =
+    p.evidence_json && typeof p.evidence_json === "object" && !Array.isArray(p.evidence_json)
+      ? (p.evidence_json as Row)
+      : {};
+  const isPostStart =
+    p.status === "post_start" ||
+    predEvidence.is_post_start === true ||
+    predEvidence.timing_status === "post_start";
   requireCondition(
-    p.status === "locked" &&
-      [...await repo.list("prediction_adoptions"), ...await repo.list("reference_adoptions")]
-        .some((a) => a.prediction_id === p.prediction_id),
+    isPostStart ||
+      (p.status === "locked" &&
+        [...await repo.list("prediction_adoptions"), ...await repo.list("reference_adoptions")]
+          .some((a) => a.prediction_id === p.prediction_id)),
     "採用予想が必要です",
   );
   for (const k of [
@@ -359,6 +380,15 @@ export async function saveReview(
     race_id: p.race_id,
     model_version_id: p.model_version_id,
     reviewed_at: now,
+    ...(isPostStart
+      ? {
+          evidence_json: {
+            ...obj(input.evidence_json ?? {}),
+            is_post_start: true,
+            timing_status: "post_start",
+          },
+        }
+      : {}),
   };
   await immutablePut(repo, "reviews", row);
   return row;
