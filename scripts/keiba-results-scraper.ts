@@ -248,6 +248,20 @@ async function readBoughtBetsForDate(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export async function fetchNarVenuesForDate(
+  dateIso: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<NarVenue[] | null> {
+  try {
+    const topRes = await fetchFn(TOP_URL, { signal: AbortSignal.timeout(12_000) });
+    if (!topRes.ok) return null;
+    const html = await topRes.text();
+    return parseNarVenues(html, dateIso);
+  } catch {
+    return null;
+  }
+}
+
 export async function scrapeAllNarResultsForDate(
   dateIso: string,
   options: { fetchFn?: typeof fetch; exchangeDir?: string; delayMs?: number } = {},
