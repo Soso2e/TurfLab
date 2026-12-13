@@ -506,3 +506,213 @@ it("processes more than six simultaneous race deadlines and keeps completed-afte
     vi.useRealTimers();
   }
 });
+
+describe("研究スタジオ拡張（新規集計軸・前半後半・買い方指標・高速化）", () => {
+  it("新規7集計軸を締切前データのみから算出し、フィルタ・内訳・比較に使える", () => {
+    const result = parseResult({ html: payouts(["1-2-3/1,000"], [[1, 1], [2, 2], [3, 3], [4, 4]]), evidence: evidence(resultUrl) })!;
+    const r1: BoatRecord = {
+      ...race,
+      id: `${date}-12-1`,
+      number: 1,
+      cutoff: `${date}T10:30:00+09:00`, // 〜11時台
+      entries: [
+        { boat: 1, name: "選手1", grade_original: "A1" },
+        { boat: 2, name: "選手2", grade_original: "A1" },
+        { boat: 3, name: "選手3", grade_original: "B1" },
+        { boat: 4, name: "選手4", grade_original: "B1" },
+        { boat: 5, name: "選手5", grade_original: "B2" },
+        { boat: 6, name: "選手6", grade_original: "B1" },
+      ],
+      exhibition: {
+        evidence: evidence(officialUrl("beforeinfo", date, "12", 1), `${date}T10:20:00+09:00`),
+        entries: [
+          { boat: 1, course: 1, st: ".08", flying: false },
+          { boat: 2, course: 2, st: "F.02", flying: true },
+          { boat: 3, course: 3, st: ".15", flying: false },
+          { boat: 4, course: 4, st: ".18", flying: false },
+          { boat: 5, course: 5, st: ".20", flying: false },
+          { boat: 6, course: 6, st: ".12", flying: false },
+        ],
+        times: { 1: 6.70, 2: 6.75, 3: 6.80, 4: 6.82, 5: 6.85, 6: 6.90 },
+      },
+      result,
+    };
+    const r2: BoatRecord = {
+      ...race,
+      id: `${date}-12-9`,
+      number: 9,
+      cutoff: `${date}T19:10:00+09:00`, // 19時台〜
+      entries: BOATS.map((boat) => ({ boat, name: `選手${boat}`, grade_original: "B1" })),
+      exhibition: {
+        evidence: evidence(officialUrl("beforeinfo", date, "12", 9), `${date}T19:10:00+09:00`), // 締切と同刻 → リーク防止で除外
+        entries: BOATS.map((boat) => ({ boat, course: boat, st: ".10", flying: false })),
+        times: { 1: 6.70, 2: 6.80 },
+      },
+      result,
+    };
+    const day: ResearchDay = {
+      date,
+      records: [r1, r2],
+      shadowPredictions: [
+        { raceId: r1.id, cutoff: r1.cutoff!, frozenAt: `${date}T10:25:00+09:00`,
+          inputs: { gradePoints: [4, 4, 2, 2, 1, 2] }, predictions: { a: { version: "v1", tickets: ["1-2-3", "1-3-2"] } } },
+        { raceId: r2.id, cutoff: r2.cutoff!, frozenAt: `${date}T19:05:00+09:00`,
+          inputs: { gradePoints: [2, 2, 2, 2, 2, 2] }, predictions: { a: { version: "v1", tickets: ["1-2-3", "2-1-3"] } } },
+      ],
+      observations: [],
+      grades: { "12": "G1" },
+    };
+    const races = researchRaces([day]);
+    expect(races[0].groups).toMatchObject({
+      exhibitionF: "単独F",
+      boat1Grade: "A1",
+      a1Count: "2以上",
+      cutoffSlot: "〜11時台",
+      raceBand: "1-4R",
+      boat1St: "0.00〜0.09",
+      boat1ExTop: "1号艇が1位",
+    });
+    expect(races[1].groups).toMatchObject({
+      exhibitionF: "未取得",
+      boat1Grade: "B1",
+      a1Count: "0",
+      cutoffSlot: "19時台〜",
+      raceBand: "9-12R",
+      boat1St: "未取得",
+      boat1ExTop: "未取得",
+    });
+
+    const evaluated = evaluateResearch(races, parseResearchRequest({
+      version: RESEARCH_VERSION,
+      from: date,
+      to: date,
+      models: ["a"],
+      kinds: ["trifecta"],
+      limit: 2,
+      group: "exhibitionF",
+      filters: { boat1Grade: "A1", boat1ExTop: "1号艇が1位" },
+      contrast: "boat1Grade",
+    }));
+    expect(evaluated.candidates).toBe(1);
+    expect(evaluated.contrasts[0]).toMatchObject({
+      selected: { candidates: 1, hits: 1 },
+      reference: { candidates: 0 },
+    });
+  });
+
+  it("前半/後半の回収率・2点目だけの限界回収率・頭同じ/違う2点の内訳を集計する", () => {
+    const d1 = "2026-11-20";
+    const d2 = "2026-11-21";
+    const res123 = parseResult({ html: payouts(["1-2-3/1,000"], [[1, 1], [2, 2], [3, 3], [4, 4]]), evidence: evidence(resultUrl) })!;
+    const res132 = parseResult({ html: payouts(["1-3-2/1,200"], [[1, 1], [3, 2], [2, 3], [4, 4]]), evidence: evidence(resultUrl) })!;
+    const res456 = parseResult({ html: payouts(["4-5-6/2,000"], [[4, 1], [5, 2], [6, 3], [1, 4]]), evidence: evidence(resultUrl) })!;
+
+    const makeDay = (d: string, items: { num: number; tickets: string[]; result: NonNullable<BoatRecord["result"]> }[]): ResearchDay => ({
+      date: d,
+      grades: { "12": "G1" },
+      observations: [],
+      records: items.map(item => ({
+        ...race, id: `${d}-12-${item.num}`, date: d, number: item.num, cutoff: `${d}T15:00:00+09:00`,
+        program: evidence(programUrl, `${d}T12:00:00+09:00`),
+        result: item.result,
+      })),
+      shadowPredictions: items.map(item => ({
+        raceId: `${d}-12-${item.num}`,
+        cutoff: `${d}T15:00:00+09:00`,
+        frozenAt: `${d}T14:55:00+09:00`,
+        inputs: { gradePoints: [4, 2, 3, 1, 3, 4] },
+        predictions: { a: { version: "v1", tickets: item.tickets } },
+      })),
+    });
+
+    const days = [
+      // 前半: 1Rは2点目(1-3-2)で的中(1200円/200円), 頭同じ2点
+      makeDay(d1, [{ num: 1, tickets: ["1-2-3", "1-3-2"], result: res132 }]),
+      // 後半: 1Rは1点目(1-2-3)で的中(1000円/200円)頭同じ2点、2Rはハズレ(0円/200円)頭違う2点
+      makeDay(d2, [
+        { num: 1, tickets: ["1-2-3", "1-4-2"], result: res123 },
+        { num: 2, tickets: ["1-2-3", "2-1-3"], result: res456 },
+      ]),
+    ];
+
+    const row = compareResearch(researchRaces(days), ["a"], ["trifecta"], 2)[0];
+    // 全体: 3R, 600円投入, 2200円回収
+    expect(row.roi).toBeCloseTo(2200 / 600);
+    // 前半(d1): 1R, 200円投入, 1200円回収 → 6.0
+    expect(row.firstHalf).toMatchObject({ count: 1, hits: 1, stake: 200, returned: 1200, roi: 6 });
+    // 後半(d2): 2R, 400円投入, 1000円回収 → 2.5
+    expect(row.secondHalf).toMatchObject({ count: 2, hits: 1, stake: 400, returned: 1000, roi: 2.5 });
+    // 2点目だけ: 3R(300円投入), d1-1Rのみ的中(1200円) → 4.0
+    expect(row.secondTicket).toMatchObject({ count: 3, hits: 1, stake: 300, returned: 1200, roi: 4 });
+    // 頭が同じ2点: d1-1R(1200円) + d2-1R(1000円) = 2R, 400円投入, 2200円回収 → 5.5
+    expect(row.headBreakdown?.sameHead).toMatchObject({ count: 2, hits: 2, stake: 400, returned: 2200, roi: 5.5 });
+    // 頭が違う2点: d2-2R(0円) = 1R, 200円投入, 0円回収 → 0
+    expect(row.headBreakdown?.differentHead).toMatchObject({ count: 1, hits: 0, stake: 200, returned: 0, roi: 0 });
+  });
+
+  it("POST /api/boatrace/research-query が31日範囲をまとめて処理し、開催グレードをDBキャッシュして再フェッチしない", async () => {
+    const database = new DatabaseSync(":memory:");
+    try {
+      const sql = { exec: (query: string, ...bind: (string | number)[]) => {
+        const statement = database.prepare(query);
+        const read = query.trimStart().startsWith("SELECT");
+        if (!read) statement.run(...bind);
+        const rows = read ? statement.all(...bind) : [];
+        return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
+      } } as unknown as SqlStorage;
+      const state = {
+        storage: { sql, get: async () => undefined, put: async () => {} },
+      } as unknown as DurableObjectState;
+      const gradeHtml = '<table><tbody><tr><td class="is-G1b"></td><td><a href="/owpc/pc/race/raceindex?jcd=12">住之江</a></td></tr></tbody></table>';
+      const page = vi.fn(async (url: string) => ({ html: gradeHtml, evidence: evidence(url) }));
+      const collector = new BoatCollector(state, { page });
+      // route() 呼び出しでテーブルが初期化されるが、先に1回 status 等を呼んで初期化する
+      await collector.route(new Request("http://localhost/api/boatrace/history"));
+
+      const startMs = Date.parse("2026-10-01T00:00:00Z");
+      for (let i = 0; i < 31; i++) {
+        const d = new Date(startMs + i * 86_400_000).toISOString().slice(0, 10);
+        const id = `${d}-12-1`;
+        const rec: BoatRecord = {
+          ...race, id, date: d, cutoff: `${d}T15:00:00+09:00`,
+          program: evidence(programUrl, `${d}T12:00:00+09:00`),
+          result: parseResult({ html: payouts(["1-2-3/1,000"], [[1, 1], [2, 2], [3, 3], [4, 4]]), evidence: evidence(resultUrl) })!,
+        };
+        sql.exec("INSERT INTO boat_races VALUES (?, ?, ?, ?, 0, 0)", id, d, JSON.stringify(rec), Date.parse(rec.cutoff!));
+        const pred = {
+          raceId: id, cutoff: rec.cutoff, frozenAt: `${d}T14:55:00+09:00`,
+          inputs: { gradePoints: [4, 2, 3, 1, 3, 4] },
+          predictions: { a: { version: "v1", tickets: ["1-2-3", "1-3-2"] } },
+        };
+        sql.exec("INSERT INTO boat_shadow_predictions VALUES (?, ?, ?, ?)", id, d, pred.frozenAt, JSON.stringify(pred));
+      }
+
+      const body = JSON.stringify({
+        version: RESEARCH_VERSION,
+        from: "2026-10-01",
+        to: "2026-10-31",
+        models: ["a"],
+        kinds: ["trifecta"],
+        limit: 2,
+        group: "grade",
+        filters: {},
+      });
+      const res1 = await collector.route(new Request("http://localhost/api/boatrace/research-query", { method: "POST", body }));
+      expect(res1.status).toBe(200);
+      const json1 = await res1.json() as { candidates: number; rows: { label: string; firstHalf: { count: number }; secondHalf: { count: number } }[] };
+      expect(json1.candidates).toBe(31);
+      expect(json1.rows[0].firstHalf.count).toBe(16);
+      expect(json1.rows[0].secondHalf.count).toBe(15);
+      expect(page).toHaveBeenCalledTimes(31);
+
+      // 別インスタンス（再起動後）でも DB キャッシュが使われ、外部HTTP呼び出しは 0 回になる
+      const page2 = vi.fn(async (url: string) => ({ html: gradeHtml, evidence: evidence(url) }));
+      const collector2 = new BoatCollector(state, { page: page2 });
+      const res2 = await collector2.route(new Request("http://localhost/api/boatrace/research-query", { method: "POST", body }));
+      expect(res2.status).toBe(200);
+      expect(page2).toHaveBeenCalledTimes(0);
+    } finally {
+      database.close();
+    }
+  });
+});
