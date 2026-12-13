@@ -6,7 +6,9 @@ import {
   immutableLocalFile,
   callBucket,
   claimLocalWorker,
+  autoTrackPolicy,
   isAllowedAutoTrack,
+  isJstWeekend,
   LocalPredictionWorker,
   MAX_AUTO_RACES,
   mergeSameDayTrends,
@@ -590,18 +592,19 @@ it("builds simulation-vs-actual comparison and publishes local race_reviews", as
   });
 });
 
-it("restricts automatic selection strictly to Sonoda (NAR) and filters out other tracks", async () => {
-  expect(isAllowedAutoTrack("園田", "NAR")).toBe(true);
-  expect(isAllowedAutoTrack("園田競馬場", "NAR")).toBe(true);
-  expect(isAllowedAutoTrack("高知", "NAR")).toBe(false);
-  expect(isAllowedAutoTrack("高知競馬場", "NAR")).toBe(false);
-  expect(isAllowedAutoTrack("東京", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("東京競馬場")).toBe(false);
-  expect(isAllowedAutoTrack("大井", "NAR")).toBe(false);
-  expect(isAllowedAutoTrack("中山", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("京都", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("阪神", "JRA")).toBe(false);
-  expect(isAllowedAutoTrack("園田", "JRA")).toBe(false);
+it("restricts automatic selection strictly to Sonoda (NAR) on JST weekdays and filters out other tracks", async () => {
+  const weekday = "2026-11-24"; // Tuesday
+  expect(isAllowedAutoTrack("園田", "NAR", weekday)).toBe(true);
+  expect(isAllowedAutoTrack("園田競馬場", "NAR", weekday)).toBe(true);
+  expect(isAllowedAutoTrack("高知", "NAR", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("高知競馬場", "NAR", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("東京", "JRA", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("東京競馬場", undefined, weekday)).toBe(false);
+  expect(isAllowedAutoTrack("大井", "NAR", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("中山", "JRA", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("京都", "JRA", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("阪神", "JRA", weekday)).toBe(false);
+  expect(isAllowedAutoTrack("園田", "JRA", weekday)).toBe(false);
 
   vi.useFakeTimers({ toFake: ["Date"] });
   const now = new Date("2026-11-24T01:00:00Z");
@@ -924,4 +927,92 @@ it("does not fabricate missing null component scores when importing freeMode ans
   expect(await repo.list("predictions")).toHaveLength(0);
   const dash = await api("/races?date=2026-12-09");
   expect(rows(dash.races)[0].prediction_status).toBe("missing");
+});
+
+it("allows Tokyo (JRA) primary and Kochi (NAR) secondary on JST weekends (#124)", async () => {
+  expect(isJstWeekend("2026-12-11")).toBe(false); // Friday
+  expect(isJstWeekend("2026-12-12")).toBe(true); // Saturday
+  expect(isJstWeekend("2026-12-13")).toBe(true); // Sunday
+  expect(isJstWeekend("2026-12-14")).toBe(false); // Monday
+
+  const sunday = "2026-12-13";
+  expect(autoTrackPolicy(sunday).priority).toEqual(["東京", "高知"]);
+  expect(isAllowedAutoTrack("東京", "JRA", sunday)).toBe(true);
+  expect(isAllowedAutoTrack("高知", "NAR", sunday)).toBe(true);
+  expect(isAllowedAutoTrack("園田", "NAR", sunday)).toBe(false);
+  expect(isAllowedAutoTrack("中山", "JRA", sunday)).toBe(false);
+  expect(isAllowedAutoTrack("東京", "NAR", sunday)).toBe(false);
+  expect(isAllowedAutoTrack("高知", "JRA", sunday)).toBe(false);
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  // 2026-12-13T01:00:00Z = 2026-12-13 10:00 JST (Sunday)
+  const now = new Date("2026-12-13T01:00:00Z");
+  vi.setSystemTime(now);
+  const home = await mkdtemp(path.join(tmpdir(), "turflab-weekend-policy-"));
+  const prompts: string[] = [];
+  const infer = vi.fn(async (_dir: string, prompt: string) => {
+    prompts.push(prompt);
+    return {
+      races: [
+        {
+          track: "園田", jurisdiction: "NAR", race_name: "園田除外", race_no: 11,
+          race_key_human: "2026-12-13|園田|11R",
+          scheduled_start_at_jst: "2026-12-13T16:15:00+09:00",
+          distance_m: 1400, surface: "ダート",
+          horses: [{ horse_number: 1, horse_name: "ソノダ", jockey: "吉村智洋", status: "active" }],
+          research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=27", headcount: 1 },
+        },
+        {
+          track: "高知", jurisdiction: "NAR", race_name: "双名島特別", race_no: 11,
+          race_key_human: "2026-12-13|高知|11R",
+          scheduled_start_at_jst: "2026-12-13T20:20:00+09:00",
+          distance_m: 1400, surface: "ダート",
+          horses: [{ horse_number: 1, horse_name: "コウチA", jockey: "赤岡修次", status: "active" }],
+          research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=31", headcount: 1 },
+        },
+        {
+          track: "東京", jurisdiction: "JRA", race_name: "東京メイン", race_no: 11,
+          race_key_human: "2026-12-13|東京|11R",
+          scheduled_start_at_jst: "2026-12-13T15:35:00+09:00",
+          distance_m: 1600, surface: "芝",
+          horses: [{ horse_number: 1, horse_name: "トウキョウA", jockey: "ルメール", status: "active" }],
+          research: { source_url: "https://www.jra.go.jp/JRADB/accessD.html", headcount: 1 },
+        },
+        {
+          track: "東京", jurisdiction: "JRA", race_name: "東京準メイン", race_no: 10,
+          race_key_human: "2026-12-13|東京|10R",
+          scheduled_start_at_jst: "2026-12-13T15:00:00+09:00",
+          distance_m: 1400, surface: "ダート",
+          horses: [{ horse_number: 1, horse_name: "トウキョウB", jockey: "武豊", status: "active" }],
+          research: { source_url: "https://www.jra.go.jp/JRADB/accessD.html", headcount: 1 },
+        },
+        {
+          track: "高知", jurisdiction: "NAR", race_name: "高知ファイナル", race_no: 12,
+          race_key_human: "2026-12-13|高知|12R",
+          scheduled_start_at_jst: "2026-12-13T20:50:00+09:00",
+          distance_m: 1300, surface: "ダート",
+          horses: [{ horse_number: 1, horse_name: "コウチB", jockey: "永森大智", status: "active" }],
+          research: { source_url: "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/DebaTable?k_babaCode=31", headcount: 1 },
+        },
+      ],
+      limitations: [],
+    };
+  });
+  const api = vi.fn(async (url: string): Promise<Row> =>
+    url === "/daily-state" ? { races: [] } : {});
+  const worker = new LocalPredictionWorker(home, api, "", "fixture", infer);
+  await worker.init();
+  await worker.tick(now);
+
+  const discoveryPrompt = prompts.find((p) => p.includes("東京競馬（JRA）を最優先"));
+  expect(discoveryPrompt).toBeDefined();
+
+  const dailyDir = path.join(home, "exchange", "daily", "2026-12-13");
+  const files = await readdir(dailyDir);
+  expect(files).toHaveLength(1);
+  const report = JSON.parse(await readFile(path.join(dailyDir, files[0]), "utf8"));
+  // MAX_AUTO_RACES=3: Tokyo (2 races) prioritized first, then 1 Kochi race fills remaining slot; Sonoda excluded
+  expect(report.races).toHaveLength(3);
+  expect(report.races.map((r: { track: string }) => r.track)).toEqual(["東京", "東京", "高知"]);
+  expect(report.limitations.join(" ")).toContain("対象外競馬場を除外");
 });

@@ -82,6 +82,13 @@ import {
   listHorseResultAnalyses,
 } from "./horse-result-analysis-intake";
 import { saveResearchBaseline } from "./local-research-baseline";
+import {
+  recordManualFlow,
+  recordManualResult,
+  registerManualBet,
+  registerManualPrediction,
+  registerManualRace,
+} from "./manual-flow";
 import { emitOperationalEvent } from "../../../packages/shared/src/operational-event";
 import { BoatCollector } from "./boatrace-collector";
 import {
@@ -363,6 +370,14 @@ export async function route(
   const revision = path.match(/^\/bets\/([^/]+)\/revise$/);
   if (revision)
     return reviseBet(repo, decodeURIComponent(revision[1]), input, now);
+  if (path === "/manual/races") return registerManualRace(repo, input, now);
+  if (path === "/manual/predictions")
+    return registerManualPrediction(repo, input, now);
+  if (path === "/manual/bets")
+    return registerManualBet(repo, input, now, aiCashYen);
+  if (path === "/manual/record")
+    return recordManualFlow(repo, input, now, aiCashYen);
+  if (path === "/manual/results") return recordManualResult(repo, input, now);
   if (path === "/bets") return confirmBet(repo, input, now, aiCashYen);
   if (path === "/skip") return skipRace(repo, input, now);
   if (path === "/results") return saveResult(repo, input, now);

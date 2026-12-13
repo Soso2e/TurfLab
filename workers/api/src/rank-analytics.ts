@@ -62,8 +62,15 @@ export async function rankPerformance(repo: Repository): Promise<Row> {
       continue;
     }
     const adoption = adoptionMap.get(str(race, "race_id"));
-    const prediction = adoption && predictions.find((p) =>
-      p.prediction_id === adoption.prediction_id && p.race_id === race.race_id && p.status === "locked");
+    const prediction = adoption && predictions.find((p) => {
+      if (p.prediction_id !== adoption.prediction_id || p.race_id !== race.race_id || p.status !== "locked") {
+        return false;
+      }
+      const ev = p.evidence_json && typeof p.evidence_json === "object" && !Array.isArray(p.evidence_json)
+        ? (p.evidence_json as Row)
+        : {};
+      return ev.is_post_start !== true && ev.timing_status !== "post_start";
+    });
     if (!prediction) {
       excluded.push({ race_id: race.race_id, reason: "採用済みlocked予想なし" });
       continue;
