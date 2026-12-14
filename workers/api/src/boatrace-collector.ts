@@ -21,8 +21,10 @@ import {
 import { selectHydroEnsRace, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
 import { evaluateResearch, parseResearchRequest, researchDates, researchRaces, type ResearchDay } from "../../../packages/shared/src/boatrace-research-explorer";
 import {
-  buildPracticePreRaceInfo, evaluatePracticeBets, matchesPracticeFilter, parsePracticeCheckRequest,
-  type PracticeBeforeInfoInput, type PracticeFilterOptions, type PracticeRacelistInput, type PracticeTicketType,
+  buildPracticePreRaceInfo, evaluatePracticeBets, hasPreRaceNonStandardEntry, hasPreRaceSingleFlying,
+  matchesPracticeFilter, parsePracticeBoat1Grades, parsePracticeCheckRequest, summarizePracticeHistory,
+  type PracticeBeforeInfoInput, type PracticeBetEvaluation, type PracticeFilterOptions,
+  type PracticeHistoryEntry, type PracticeMissReasonTag, type PracticeRacelistInput, type PracticeTicketType,
 } from "../../../packages/shared/src/boatrace-practice";
 import { extractBuilderDay } from "../../../packages/shared/src/boatrace-model-builder";
 import {
@@ -170,6 +172,34 @@ export class BoatCollector {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_research_grades (
       date TEXT PRIMARY KEY, grades TEXT NOT NULL, fetched_at INTEGER NOT NULL
     )`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_practice_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      race_id TEXT NOT NULL,
+      date TEXT NOT NULL,
+      venue TEXT NOT NULL,
+      venue_name TEXT NOT NULL,
+      race_number INTEGER NOT NULL,
+      predictor TEXT,
+      checked_at TEXT NOT NULL,
+      bet_count INTEGER NOT NULL,
+      hit_count INTEGER NOT NULL,
+      refund_count INTEGER NOT NULL,
+      is_hit INTEGER NOT NULL,
+      total_stake_yen INTEGER NOT NULL,
+      total_payout_yen INTEGER NOT NULL,
+      total_net_yen INTEGER NOT NULL,
+      kimarite TEXT,
+      top3_popularity INTEGER,
+      has_single_flying INTEGER NOT NULL,
+      non_standard_entry INTEGER NOT NULL,
+      boat1_grade TEXT,
+      a1_count INTEGER NOT NULL,
+      miss_reasons TEXT NOT NULL,
+      bets_json TEXT NOT NULL,
+      body TEXT NOT NULL
+    )`);
+    this.sql.exec("CREATE INDEX IF NOT EXISTS boat_practice_history_predictor ON boat_practice_history(predictor, checked_at)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS boat_practice_history_race ON boat_practice_history(race_id)");
     this.ai.initialize();
   }
 
@@ -956,17 +986,25 @@ export class BoatCollector {
       ? a1Param.split(",").map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
       : undefined;
 
-    const boat1Param = url.searchParams.get("boat1Grade")?.trim();
-    const boat1Grades = boat1Param
-      ? boat1Param.split(",").map((v) => v.trim().toUpperCase())
-          .filter((g): g is "A1" | "A2" | "B1" | "B2" => ["A1", "A2", "B1", "B2"].includes(g))
-      : undefined;
+    const boat1Grades = parsePracticeBoat1Grades(url.searchParams.get("boat1Grade"));
+    const singleFlying = url.searchParams.get("singleFlying") === "true";
+    const nonStandardEntry = url.searchParams.get("nonStandardEntry") === "true";
 
     const excludeParam = url.searchParams.get("excludeIds")?.trim();
     const excludeIds = excludeParam ? excludeParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : undefined;
     const requireComplete = url.searchParams.get("requireComplete") !== "false";
 
-    const filter: PracticeFilterOptions = { venues, from, to, a1Counts, boat1Grades, excludeIds, requireComplete };
+    const filter: PracticeFilterOptions = {
+      venues,
+      from,
+      to,
+      a1Counts,
+      boat1Grades,
+      excludeIds,
+      requireComplete,
+      singleFlying,
+      nonStandardEntry,
+    };
     const sqlConditions = ["json_extract(body, '$.result.status') = 'official'"];
     const sqlParams: string[] = [];
     if (from) { sqlConditions.push("date >= ?"); sqlParams.push(from); }
@@ -1038,7 +1076,137 @@ export class BoatCollector {
       preExhibition: preRace.exhibition.entries,
       kimarite,
     });
-    return json(result);
+    const checkedAt = new Date().toISOString();
+    const winningCombo = result.officialResult.winningCombinations.trifecta[0];
+    const top3Popularity = winningCombo
+      ? (result.officialResult.popularity.trifecta?.[winningCombo] ?? null)
+      : null;
+    const hasSingleFlying = hasPreRaceSingleFlying(preRace) ? 1 : 0;
+    const nonStandardEntry = hasPreRaceNonStandardEntry(preRace) ? 1 : 0;
+    const boat1Grade = preRace.entries.find((e) => e.boat === 1)?.grade ?? null;
+    const a1Count = preRace.gradeComposition.A1;
+
+    this.sql.exec(
+      `INSERT INTO boat_practice_history (
+        race_id, date, venue, venue_name, race_number, predictor, checked_at,
+        bet_count, hit_count, refund_count, is_hit,
+        total_stake_yen, total_payout_yen, total_net_yen,
+        kimarite, top3_popularity,
+        has_single_flying, non_standard_entry, boat1_grade, a1_count,
+        miss_reasons, bets_json, body
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      record.date,
+      record.venue,
+      record.venueName,
+      record.number,
+      parsed.predictor,
+      checkedAt,
+      result.summary.betCount,
+      result.summary.hitCount,
+      result.summary.refundCount,
+      result.summary.isHit ? 1 : 0,
+      result.summary.totalStakeYen,
+      result.summary.totalPayoutYen,
+      result.summary.totalNetYen,
+      result.officialResult.kimarite,
+      top3Popularity,
+      hasSingleFlying,
+      nonStandardEntry,
+      boat1Grade,
+      a1Count,
+      JSON.stringify(result.missReasonTags),
+      JSON.stringify(result.betResults),
+      JSON.stringify(result),
+    );
+    const idRow = this.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").toArray()[0];
+    const historyId = idRow ? Number(idRow.id) : null;
+
+    return json({
+      ...result,
+      predictor: parsed.predictor,
+      historyId,
+      checkedAt,
+    });
+  }
+
+  private practiceStats(url: URL) {
+    const rawPredictor = url.searchParams.get("predictor")?.trim();
+    const predictor = rawPredictor || null;
+
+    const predictorRows = this.sql.exec<{ predictor: string }>(
+      "SELECT DISTINCT predictor FROM boat_practice_history WHERE predictor IS NOT NULL ORDER BY predictor",
+    ).toArray();
+    const availablePredictors = predictorRows.map((r) => r.predictor);
+
+    type PracticeHistoryRow = {
+      id: number;
+      race_id: string;
+      date: string;
+      venue: string;
+      venue_name: string;
+      race_number: number;
+      predictor: string | null;
+      checked_at: string;
+      bet_count: number;
+      hit_count: number;
+      refund_count: number;
+      is_hit: number;
+      total_stake_yen: number;
+      total_payout_yen: number;
+      total_net_yen: number;
+      kimarite: string | null;
+      top3_popularity: number | null;
+      has_single_flying: number;
+      non_standard_entry: number;
+      boat1_grade: string | null;
+      a1_count: number;
+      miss_reasons: string;
+      bets_json: string;
+    };
+
+    const whereClause = predictor ? "WHERE predictor = ?" : "";
+    const params = predictor ? [predictor] : [];
+    const rows = this.sql.exec<PracticeHistoryRow>(
+      `SELECT id, race_id, date, venue, venue_name, race_number, predictor, checked_at,
+              bet_count, hit_count, refund_count, is_hit,
+              total_stake_yen, total_payout_yen, total_net_yen,
+              kimarite, top3_popularity,
+              has_single_flying, non_standard_entry, boat1_grade, a1_count,
+              miss_reasons, bets_json
+       FROM boat_practice_history
+       ${whereClause}
+       ORDER BY checked_at DESC, id DESC`,
+      ...params,
+    ).toArray();
+
+    const entries: PracticeHistoryEntry[] = rows.map((r) => ({
+      id: r.id,
+      raceId: r.race_id,
+      date: r.date,
+      venue: r.venue,
+      venueName: r.venue_name,
+      raceNumber: r.race_number,
+      predictor: r.predictor,
+      checkedAt: r.checked_at,
+      betCount: r.bet_count,
+      hitCount: r.hit_count,
+      refundCount: r.refund_count,
+      isHit: r.is_hit === 1,
+      totalStakeYen: r.total_stake_yen,
+      totalPayoutYen: r.total_payout_yen,
+      totalNetYen: r.total_net_yen,
+      kimarite: r.kimarite,
+      top3Popularity: r.top3_popularity,
+      hasSingleFlying: r.has_single_flying === 1,
+      nonStandardEntry: r.non_standard_entry === 1,
+      boat1Grade: (r.boat1_grade as PracticeHistoryEntry["boat1Grade"]) ?? null,
+      a1Count: r.a1_count,
+      missReasonTags: JSON.parse(r.miss_reasons) as PracticeMissReasonTag[],
+      bets: JSON.parse(r.bets_json) as PracticeBetEvaluation[],
+    }));
+
+    return json(summarizePracticeHistory(entries, { predictor, availablePredictors }));
   }
 
   async route(request: Request) {
@@ -1233,6 +1401,7 @@ export class BoatCollector {
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
     if (path === "practice/meta") return json(this.practiceMeta());
     if (path === "practice/random") return this.practiceRandom(url);
+    if (path === "practice/stats" && request.method === "GET") return this.practiceStats(url);
     if (path === "status") return json({
       ...await this.status(), shadowExhibition: true,
       purchasesPaused: this.purchasesPaused(), bankroll: this.bankroll(),

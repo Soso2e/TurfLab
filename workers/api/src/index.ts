@@ -1050,7 +1050,8 @@ export class TurfCoordinator {
     if ((request.method === "POST" && path === "/api/boatrace/research-query") ||
       (request.method === "GET" && path === "/api/boatrace/research-day") ||
       (request.method === "GET" && path === "/api/boatrace/practice/random") ||
-      (request.method === "GET" && path === "/api/boatrace/practice/meta")) return handle();
+      (request.method === "GET" && path === "/api/boatrace/practice/meta") ||
+      (request.method === "GET" && path === "/api/boatrace/practice/stats")) return handle();
     const task = this.queue.then(handle);
     this.queue = task.then(
       () => {},

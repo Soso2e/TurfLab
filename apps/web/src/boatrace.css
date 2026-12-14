@@ -1059,3 +1059,68 @@
 .practice-row-changed {
   background: #fff7ed;
 }
+.practice-predictor-row {
+  margin-bottom: 10px;
+}
+.practice-predictor-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.practice-miss-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.practice-miss-tags-label {
+  font-weight: 700;
+  color: var(--neg);
+}
+.practice-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.practice-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #f5c2c7;
+  background: #fff5f5;
+  color: #842029;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.practice-stats-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.practice-stats-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.practice-stats-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  margin-top: 12px;
+}
+.practice-low-sample {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #edf5f8;
+  color: #4c6878;
+  font-size: 0.75rem;
+}
+.practice-miss-summary,
+.practice-recent-history {
+  margin-top: 16px;
+}
