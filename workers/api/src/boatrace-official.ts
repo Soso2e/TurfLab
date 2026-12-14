@@ -453,3 +453,47 @@ export class BoatOfficialSource {
     return { html, evidence: { url, fetchedAt: new Date().toISOString() } };
   }
 }
+
+export type AllTicketKind = "trifecta" | "trio" | "exacta" | "quinella" | "wide" | "win" | "place";
+
+/**
+ * Parses all ticket payouts (including quinella, wide, win, place) and kimarite
+ * from an official raceresult page without altering parseResult().
+ */
+export function parseAllResultPayouts(page: Page): {
+  payouts: Partial<Record<AllTicketKind, Record<string, number>>>;
+  kimarite: string | null;
+} {
+  const $ = load(page.html);
+  const exactHeading = (label: string) => $("th").filter((_, el) => text($(el).text()) === label).first();
+  const resultTable = exactHeading("勝式").closest("table");
+  const mapping: ReadonlyArray<readonly [AllTicketKind, string, boolean]> = [
+    ["trifecta", "3連単", false],
+    ["trio", "3連複", true],
+    ["exacta", "2連単", false],
+    ["quinella", "2連複", true],
+    ["wide", "拡連複", true],
+    ["win", "単勝", false],
+    ["place", "複勝", false],
+  ];
+  const payouts: Partial<Record<AllTicketKind, Record<string, number>>> = {};
+  for (const [kind, label, unordered] of mapping) {
+    const group = resultTable.find("tbody").filter((_, item) =>
+      text($(item).find("tr").first().children("td").first().text()) === label).first();
+    if (!group.length) continue;
+    const lines: Record<string, number> = {};
+    for (const [index, row] of group.find("tr").toArray().entries()) {
+      const rawKey = text($(row).children("td").eq(index === 0 ? 1 : 0).text()).replace(/\s+/g, "");
+      const yen = text($(row).find(".is-payout1").text());
+      if (!rawKey && !yen) continue;
+      const amount = /^¥(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(yen) ? Number(yen.slice(1).replaceAll(",", "")) : NaN;
+      if (!Number.isSafeInteger(amount) || amount <= 0) continue;
+      const boats = rawKey.split(/[-=]/).filter(Boolean);
+      if (!boats.length || boats.some((b) => !/^[1-6]$/.test(b))) continue;
+      if (unordered) boats.sort((a, b) => Number(a) - Number(b));
+      lines[boats.join("-")] = amount;
+    }
+    if (Object.keys(lines).length) payouts[kind] = lines;
+  }
+  return { payouts, kimarite: parseKimarite(page) };
+}

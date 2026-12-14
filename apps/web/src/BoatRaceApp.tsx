@@ -12,6 +12,7 @@ import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
 import { BoatRaceAiPanel } from "./BoatRaceAiPanel";
 const ResearchStudio = lazy(() => import("./ResearchStudio").then(module => ({ default: module.ResearchStudio })));
+const PracticePortal = lazy(() => import("./PracticePortal").then(module => ({ default: module.PracticePortal })));
 import {
   filterAndSortBoatRaces,
   formatJstTime,
@@ -625,7 +626,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   ];
 
   useEffect(() => {
-    if (!token || path === "/studio") return;
+    if (!token || path === "/studio" || path === "/practice") return;
     let controller: AbortController | undefined;
     function load() {
       controller?.abort();
@@ -699,6 +700,9 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   let content: ReactNode;
   if (path === "/studio") content = <Suspense fallback={<p role="status">研究スタジオを読み込み中</p>}>
     <ResearchStudio token={token} />
+  </Suspense>;
+  else if (path === "/practice") content = <Suspense fallback={<p role="status">答え合わせ学習ポータルを読み込み中</p>}>
+    <PracticePortal token={token} />
   </Suspense>;
   else if (loadError) content = <p className="alert" role="alert">{loadError}</p>;
   else if (!data) content = <section className="panel boat-loading" role="status"><p className="boat-muted">競艇データを取得中…</p></section>;
@@ -990,6 +994,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
             {token ? (status?.enabled ? "公式自動収集中" : "ローカルDB (SQLite)") : "未接続"}
           </span>
           <SportSwitch boat />
+          {token && <TurfLink to="/boatrace/practice">答え合わせ学習</TurfLink>}
           {token && <TurfLink to="/boatrace/studio">研究スタジオ</TurfLink>}
         </div>
       </header>
@@ -1005,7 +1010,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
         </form>
         <small>競艇分析ノートは公式番組・展示情報・精算結果を記録します。</small>
       </section> : <>
-        {path !== "/studio" && <div className="boat-collection">
+        {path !== "/studio" && path !== "/practice" && <div className="boat-collection">
           <span className="boat-collection-status">
             <span className={`boat-dot ${status?.enabled ? "is-live" : ""}`} aria-hidden="true" />
             公式データ {status ? status.enabled ? "自動収集中" : "自動収集停止中" : "状態確認中"}

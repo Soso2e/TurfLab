@@ -20,9 +20,13 @@ import {
 } from "../../../packages/shared/src/boatrace-hydro";
 import { selectHydroEnsRace, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
 import { evaluateResearch, parseResearchRequest, researchDates, researchRaces, type ResearchDay } from "../../../packages/shared/src/boatrace-research-explorer";
+import {
+  buildPracticePreRaceInfo, evaluatePracticeBets, matchesPracticeFilter, parsePracticeCheckRequest,
+  type PracticeBeforeInfoInput, type PracticeFilterOptions, type PracticeRacelistInput, type PracticeTicketType,
+} from "../../../packages/shared/src/boatrace-practice";
 import { extractBuilderDay } from "../../../packages/shared/src/boatrace-model-builder";
 import {
-  BoatOfficialSource, japanDate, officialUrl, parseBeforeInfoDetails, parseKimarite, parseOdds,
+  BoatOfficialSource, japanDate, officialUrl, parseAllResultPayouts, parseBeforeInfoDetails, parseKimarite, parseOdds,
   parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
 import {
@@ -876,6 +880,167 @@ export class BoatCollector {
     }
   }
 
+  private loadPracticeObservations(from?: string, to?: string, raceId?: string) {
+    const conditions = ["json_extract(r.body, '$.result.status') = 'official'"];
+    const params: string[] = [];
+    if (raceId) {
+      conditions.push("o.id = ?");
+      params.push(raceId);
+    } else {
+      if (from) { conditions.push("r.date >= ?"); params.push(from); }
+      if (to) { conditions.push("r.date <= ?"); params.push(to); }
+    }
+    const rows = this.sql.exec<{ id: string; kind: string; phase: string; body: string }>(
+      `SELECT o.id, o.kind, o.phase, o.body
+       FROM boat_official_observations o
+       JOIN boat_races r ON r.id = o.id
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY o.id, CASE WHEN o.phase = 'pre-cutoff' THEN 0 ELSE 1 END, o.quality DESC`,
+      ...params,
+    ).toArray();
+    const map = new Map<string, { racelist?: PracticeRacelistInput[]; beforeinfo?: PracticeBeforeInfoInput }>();
+    for (const row of rows) {
+      const parsed = JSON.parse(row.body) as Observation;
+      const entry = map.get(row.id) ?? {};
+      if (parsed.kind === "racelist" && !entry.racelist) {
+        entry.racelist = parsed.entries;
+      } else if (parsed.kind === "beforeinfo" && !entry.beforeinfo) {
+        entry.beforeinfo = {
+          phase: parsed.phase,
+          fetchedAt: parsed.evidence.fetchedAt,
+          entries: parsed.entries,
+          times: parsed.times,
+          tilts: parsed.tilts,
+          weights: parsed.weights,
+          adjustedWeights: parsed.adjustedWeights,
+          weather: parsed.weather,
+        };
+      }
+      map.set(row.id, entry);
+    }
+    return map;
+  }
+
+  private practiceMeta() {
+    const rows = this.sql.exec<{ date: string; venue: string; venueName: string }>(
+      `SELECT date, json_extract(body, '$.venue') AS venue, json_extract(body, '$.venueName') AS venueName
+       FROM boat_races
+       WHERE json_extract(body, '$.result.status') = 'official'
+       ORDER BY date, venue`,
+    ).toArray();
+    const venueCounts = new Map<string, { code: string; name: string; count: number }>();
+    for (const row of rows) {
+      const existing = venueCounts.get(row.venue);
+      if (existing) existing.count++;
+      else venueCounts.set(row.venue, { code: row.venue, name: row.venueName, count: 1 });
+    }
+    return {
+      totalOfficialRaces: rows.length,
+      minDate: rows[0]?.date ?? null,
+      maxDate: rows.at(-1)?.date ?? null,
+      venues: [...venueCounts.values()].sort((a, b) => a.code.localeCompare(b.code)),
+    };
+  }
+
+  private practiceRandom(url: URL) {
+    const from = url.searchParams.get("from") ?? undefined;
+    const to = url.searchParams.get("to") ?? undefined;
+    if (from && !DATE_PATTERN.test(from)) return json({ error: "開始日が不正です" }, 400);
+    if (to && !DATE_PATTERN.test(to)) return json({ error: "終了日が不正です" }, 400);
+
+    const venueParam = url.searchParams.get("venue")?.trim();
+    const venues = venueParam ? venueParam.split(",").map((v) => v.trim()).filter(Boolean) : undefined;
+
+    const a1Param = url.searchParams.get("a1Count")?.trim();
+    const a1Counts = a1Param
+      ? a1Param.split(",").map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      : undefined;
+
+    const boat1Param = url.searchParams.get("boat1Grade")?.trim();
+    const boat1Grades = boat1Param
+      ? boat1Param.split(",").map((v) => v.trim().toUpperCase())
+          .filter((g): g is "A1" | "A2" | "B1" | "B2" => ["A1", "A2", "B1", "B2"].includes(g))
+      : undefined;
+
+    const excludeParam = url.searchParams.get("excludeIds")?.trim();
+    const excludeIds = excludeParam ? excludeParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : undefined;
+    const requireComplete = url.searchParams.get("requireComplete") !== "false";
+
+    const filter: PracticeFilterOptions = { venues, from, to, a1Counts, boat1Grades, excludeIds, requireComplete };
+    const sqlConditions = ["json_extract(body, '$.result.status') = 'official'"];
+    const sqlParams: string[] = [];
+    if (from) { sqlConditions.push("date >= ?"); sqlParams.push(from); }
+    if (to) { sqlConditions.push("date <= ?"); sqlParams.push(to); }
+
+    const raceRows = this.sql.exec<{ body: string }>(
+      `SELECT body FROM boat_races WHERE ${sqlConditions.join(" AND ")}`,
+      ...sqlParams,
+    ).toArray();
+    if (!raceRows.length) return json({ error: "条件に一致する結果確定済みの過去レースが見つかりません" }, 404);
+
+    const obsMap = this.loadPracticeObservations(from, to);
+    const candidates = [];
+    for (const row of raceRows) {
+      const record = JSON.parse(row.body) as BoatRecord;
+      const preRace = buildPracticePreRaceInfo(record, obsMap.get(record.id));
+      if (matchesPracticeFilter(preRace, filter)) candidates.push(preRace);
+    }
+    if (!candidates.length) {
+      return json({ error: "条件に一致する結果確定済みの過去レースが見つかりません" }, 404);
+    }
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    return json({ race: picked, poolCount: candidates.length });
+  }
+
+  private async practiceCheck(request: Request) {
+    let parsed: ReturnType<typeof parsePracticeCheckRequest>;
+    try {
+      parsed = parsePracticeCheckRequest(await request.json());
+    } catch (error) {
+      return json({ error: message(error) }, 400);
+    }
+    const row = this.row(parsed.raceId);
+    if (!row) return json({ error: "レース記録が見つかりません" }, 404);
+    const record = JSON.parse(row.body) as BoatRecord;
+    if (!record.result) return json({ error: "このレースの結果はまだ確定していません" }, 409);
+
+    const obsMap = this.loadPracticeObservations(undefined, undefined, record.id);
+    const obs = obsMap.get(record.id);
+    const preRace = buildPracticePreRaceInfo(record, obs);
+
+    let extraPayouts: Partial<Record<PracticeTicketType, Record<string, number>>> | undefined;
+    let kimarite = record.result.kimarite ?? null;
+
+    const needsExtraPayout = record.result.status === "official" && !record.result.special && parsed.bets.some((bet) => {
+      if (bet.ticketType === "trifecta") return false;
+      if (bet.ticketType === "exacta" && record.result?.researchPayouts?.exacta) return false;
+      if (bet.ticketType === "trio" && record.result?.researchPayouts?.trio) return false;
+      return true;
+    });
+    const needsKimarite = record.result.status === "official" && !kimarite;
+
+    if (needsExtraPayout || needsKimarite) {
+      try {
+        const page = await Promise.race([
+          this.source.page(officialUrl("raceresult", record.date, record.venue, record.number)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
+        ]);
+        const scraped = parseAllResultPayouts(page);
+        extraPayouts = scraped.payouts;
+        if (!kimarite && scraped.kimarite) kimarite = scraped.kimarite;
+      } catch {
+        // Fallback silently to stored archive data when offline or official page is unavailable.
+      }
+    }
+
+    const result = evaluatePracticeBets(record, parsed.bets, {
+      extraPayouts,
+      preExhibition: preRace.exhibition.entries,
+      kimarite,
+    });
+    return json(result);
+  }
+
   async route(request: Request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\/boatrace\/?/, "");
@@ -1062,7 +1227,12 @@ export class BoatCollector {
       return json({ query, emptyDates: days.filter(day => !day.records.length).map(day => day.date),
         payoutChecks, ...evaluation });
     }
+    if (path === "practice/check" && request.method === "POST") {
+      return this.practiceCheck(request);
+    }
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
+    if (path === "practice/meta") return json(this.practiceMeta());
+    if (path === "practice/random") return this.practiceRandom(url);
     if (path === "status") return json({
       ...await this.status(), shadowExhibition: true,
       purchasesPaused: this.purchasesPaused(), bankroll: this.bankroll(),
