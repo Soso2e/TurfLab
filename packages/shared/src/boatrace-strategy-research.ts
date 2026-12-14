@@ -4,7 +4,20 @@ import { extractB13V2Features } from "./boatrace-b13-v2";
 import { computeRacePredictability, type B13V4FittedModel } from "./boatrace-b13-v4";
 import { gradeFeatures } from "./boatrace-b11";
 import { getStandardBenchmarkModels, type BenchmarkModelSpec, type BenchmarkTrainingSample } from "./boatrace-model-benchmark";
-import { decideStrategy, strategyCalibration, type StrategyDecision, type StrategyForecast, type StrategySpec } from "./boatrace-strategy";
+import {
+  decideStrategy,
+  decideUnifiedModel,
+  strategyCalibration,
+  validateUnifiedModelSpec,
+  type BoatTicketType,
+  type PreCutoffOddsByType,
+  type SelectedBet,
+  type StrategyDecision,
+  type StrategyForecast,
+  type StrategySpec,
+  type UnifiedModelDecision,
+  type UnifiedModelSpec,
+} from "./boatrace-strategy";
 import { simulateBoatBankroll, type BankrollBet } from "./boatrace-bankroll";
 
 export type ResultHistory = ReadonlyMap<string, readonly BoatResult[]>;
@@ -238,4 +251,155 @@ function agreementSummary(forecasts: readonly StrategyForecast[], results: Resul
     return { a, b, groups: groups.map((g) => ({ ...g, hitRateA: g.count ? g.hitsA / g.count : null,
       hitRateB: g.count ? g.hitsB / g.count : null, hitRateA95: wilson(g.hitsA, g.count), hitRateB95: wilson(g.hitsB, g.count) })) };
   }));
+}
+
+function resolveBetPayoutMap(result: BoatResult, ticketType: BoatTicketType): Readonly<Record<string, number>> | undefined {
+  if (ticketType === "trifecta") return result.payouts;
+  return result.researchPayouts?.[ticketType];
+}
+
+function settleSelectedBets(bets: readonly SelectedBet[], result: BoatResult | undefined, boughtAt: string) {
+  if (!result || Date.parse(result.evidence.fetchedAt) <= Date.parse(boughtAt)) return null;
+  if (result.status === "official" && !Object.keys(result.payouts).length && !result.special) return null;
+  if (result.status === "official" && !result.special &&
+      bets.some((b) => b.ticketType !== "trifecta" && !resolveBetPayoutMap(result, b.ticketType))) {
+    return { status: "missing-evidence" as const };
+  }
+  let payout = 0;
+  let refund = 0;
+  let hit = false;
+  for (const bet of bets) {
+    if (result.status === "void" || bet.combination.split("-").some((b) => result.refundBoats.includes(Number(b)))) {
+      refund += bet.stakeYen;
+    } else {
+      const map = resolveBetPayoutMap(result, bet.ticketType);
+      const per100 = (map?.[bet.combination] ?? 0) +
+        (bet.ticketType === "trifecta" && result.special && !result.special.winning.includes(bet.combination) ? result.special.per100 : 0);
+      if (per100 > 0 && !result.special) hit = true;
+      payout += per100 * bet.stakeYen / 100;
+    }
+  }
+  return {
+    status: "settled" as const,
+    payout,
+    refund,
+    hit,
+    normal: result.status === "official" && !result.special && !result.refundBoats.length,
+  };
+}
+
+export interface UnifiedEvaluationOptions {
+  from?: string;
+  to?: string;
+  oddsByRace?: ReadonlyMap<string, PreCutoffOddsByType>;
+}
+
+/** Evaluate UnifiedModelSpec (selection + prediction + variable-stake/multi-ticket betting). */
+export function evaluateUnifiedModels(
+  forecasts: readonly StrategyForecast[],
+  results: ResultHistory,
+  specs: readonly UnifiedModelSpec[],
+  options: UnifiedEvaluationOptions = {},
+) {
+  const selectedForecasts = forecasts.filter(
+    (f) => (!options.from || f.date >= options.from) && (!options.to || f.date <= options.to),
+  );
+  const decisions: UnifiedModelDecision[] = [];
+  const reports = specs.map((spec) => {
+    validateUnifiedModelSpec(spec);
+    const fs = selectedForecasts
+      .filter((f) => f.modelId === spec.prediction.baseModelId)
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.raceId.localeCompare(b.raceId));
+    const calibration = new Map<string, number[]>();
+    const legacyProxy: StrategySpec = {
+      id: spec.id,
+      version: "boat-strategy-v1",
+      modelId: spec.prediction.baseModelId,
+      selection: spec.selection.mode === "ev-only" ? "none" : spec.selection.mode,
+      targetRate: spec.selection.targetRate ?? 100,
+      initial: spec.initialBankroll,
+      cost: 200,
+      gates: spec.selection.gates,
+    };
+    let cash = spec.initialBankroll;
+    let stake = 0;
+    let payout = 0;
+    let refund = 0;
+    let pending = 0;
+    let purchased = 0;
+    let settled = 0;
+    let normal = 0;
+    let hits = 0;
+    let insufficient = 0;
+    let missingEvidence = 0;
+    let peak = cash;
+    let maxDrawdown = 0;
+    const reasons: Record<string, number> = {};
+
+    for (const f of fs) {
+      if (!calibration.has(f.date)) calibration.set(f.date, strategyCalibration(legacyProxy, f.date, forecasts));
+      const d = decideUnifiedModel(spec, f, {
+        calibration: calibration.get(f.date),
+        odds: options.oddsByRace?.get(f.raceId),
+        bankrollYen: cash,
+      });
+      decisions.push(d);
+      if (!d.buy) {
+        reasons[d.reason] = (reasons[d.reason] ?? 0) + 1;
+        continue;
+      }
+      if (cash < d.totalStakeYen) {
+        insufficient++;
+        reasons["insufficient-bankroll"] = (reasons["insufficient-bankroll"] ?? 0) + 1;
+        continue;
+      }
+      reasons[d.reason] = (reasons[d.reason] ?? 0) + 1;
+      cash -= d.totalStakeYen;
+      stake += d.totalStakeYen;
+      purchased++;
+      const res = resultAt(results.get(f.raceId) ?? []);
+      const s = settleSelectedBets(d.bets, res, f.at);
+      if (!s) {
+        pending += d.totalStakeYen;
+      } else if (s.status === "missing-evidence") {
+        missingEvidence++;
+        pending += d.totalStakeYen;
+      } else {
+        settled++;
+        payout += s.payout;
+        refund += s.refund;
+        cash += s.payout + s.refund;
+        if (s.normal) {
+          normal++;
+          if (s.hit) hits++;
+        }
+      }
+      const equity = cash + pending;
+      peak = Math.max(peak, equity);
+      maxDrawdown = Math.max(maxDrawdown, peak - equity);
+    }
+
+    return {
+      spec,
+      candidates: fs.length,
+      purchased,
+      buyRate: fs.length ? purchased / fs.length : null,
+      settled,
+      pending: purchased - settled,
+      missingEvidence,
+      insufficient,
+      normal,
+      hits,
+      hitRate: normal ? hits / normal : null,
+      stake,
+      payout,
+      refund,
+      net: cash + pending - spec.initialBankroll,
+      roi: stake > 0 ? (payout + refund) / stake : null,
+      cash,
+      maxDrawdown,
+      reasons,
+    };
+  });
+  return { reports, decisions };
 }
