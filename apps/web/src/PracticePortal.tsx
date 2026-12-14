@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   PRACTICE_TICKET_LABELS,
   PRACTICE_TICKET_TYPES,
   type PracticeCheckResult,
   type PracticePreRaceInfo,
+  type PracticeStatsBucket,
+  type PracticeStatsResponse,
   type PracticeTicketType,
 } from "../../../packages/shared/src/boatrace-practice";
 import type { Grade } from "../../../packages/shared/src/boatrace";
@@ -63,15 +65,62 @@ const newDraft = (ticketType: PracticeTicketType = "trifecta"): BetDraft => ({
   amountYen: "100",
 });
 
+type Boat1GradeFilter = Grade | "B1以下" | "";
+
+function StatsBucketTable({ title, buckets }: { title: string; buckets: PracticeStatsBucket[] }) {
+  if (buckets.length === 0) return null;
+  return (
+    <div>
+      <h3>{title}</h3>
+      <div className="boat-md-table-wrap">
+        <table className="boat-md-table">
+          <thead>
+            <tr>
+              <th>区分</th>
+              <th>n</th>
+              <th>的中率</th>
+              <th>回収率</th>
+              <th>収支</th>
+            </tr>
+          </thead>
+          <tbody>
+            {buckets.map((b) => (
+              <tr key={b.key}>
+                <td>
+                  {b.label}
+                  {b.n > 0 && b.lowSample && <span className="practice-low-sample">参考(n&lt;10)</span>}
+                </td>
+                <td>{b.n}</td>
+                <td>{b.hitRate === null ? "—" : `${(b.hitRate * 100).toFixed(1)}% (${b.hitCount}/${b.n})`}</td>
+                <td>{b.roi === null ? "—" : `${(b.roi * 100).toFixed(1)}%`}</td>
+                <td className={b.totalNetYen > 0 ? "practice-pos" : b.totalNetYen < 0 ? "practice-neg" : ""}>
+                  {b.totalNetYen > 0 ? "+" : ""}{fmtYen(b.totalNetYen)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export function PracticePortal({ token }: { token: string }) {
   const [meta, setMeta] = useState<PracticeMeta | null>(null);
   const [venue, setVenue] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [a1Count, setA1Count] = useState("");
-  const [boat1Grade, setBoat1Grade] = useState<Grade | "">("");
+  const [boat1Grade, setBoat1Grade] = useState<Boat1GradeFilter>("");
+  const [singleFlying, setSingleFlying] = useState(false);
+  const [nonStandardEntry, setNonStandardEntry] = useState(false);
   const [requireComplete, setRequireComplete] = useState(true);
   const [seenIds, setSeenIds] = useState<string[]>([]);
+
+  const [predictor, setPredictor] = useState("soso");
+  const [statsPredictor, setStatsPredictor] = useState("");
+  const [stats, setStats] = useState<PracticeStatsResponse | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
 
   const [loadingRace, setLoadingRace] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -81,6 +130,19 @@ export function PracticePortal({ token }: { token: string }) {
   const [bets, setBets] = useState<BetDraft[]>([newDraft("trifecta")]);
   const [checkResult, setCheckResult] = useState<PracticeCheckResult | null>(null);
 
+  const fetchStats = useCallback(async (targetPredictor: string) => {
+    setLoadingStats(true);
+    try {
+      const qs = targetPredictor.trim() ? `?predictor=${encodeURIComponent(targetPredictor.trim())}` : "";
+      const res = await practiceApi<PracticeStatsResponse>(`/stats${qs}`, token);
+      setStats(res);
+    } catch {
+      // ignore stats load error to keep main flow usable
+    } finally {
+      setLoadingStats(false);
+    }
+  }, [token]);
+
   useEffect(() => {
     let active = true;
     void practiceApi<PracticeMeta>("/meta", token)
@@ -88,6 +150,10 @@ export function PracticePortal({ token }: { token: string }) {
       .catch(() => {});
     return () => { active = false; };
   }, [token]);
+
+  useEffect(() => {
+    void fetchStats(statsPredictor);
+  }, [fetchStats, statsPredictor]);
 
   async function fetchRandomRace() {
     setLoadingRace(true);
@@ -99,6 +165,8 @@ export function PracticePortal({ token }: { token: string }) {
       if (to) params.set("to", to);
       if (a1Count) params.set("a1Count", a1Count);
       if (boat1Grade) params.set("boat1Grade", boat1Grade);
+      if (singleFlying) params.set("singleFlying", "true");
+      if (nonStandardEntry) params.set("nonStandardEntry", "true");
       if (!requireComplete) params.set("requireComplete", "false");
       if (seenIds.length) params.set("excludeIds", seenIds.slice(-100).join(","));
 
@@ -135,8 +203,10 @@ export function PracticePortal({ token }: { token: string }) {
       const res = await practiceApi<PracticeCheckResult>("/check", token, "POST", {
         raceId: race.raceId,
         bets: activeBets,
+        ...(predictor.trim() ? { predictor: predictor.trim() } : {}),
       });
       setCheckResult(res);
+      void fetchStats(statsPredictor);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -204,13 +274,22 @@ export function PracticePortal({ token }: { token: string }) {
           </label>
           <label>
             1号艇級別
-            <select value={boat1Grade} onChange={(e) => setBoat1Grade(e.target.value as Grade | "")}>
+            <select value={boat1Grade} onChange={(e) => setBoat1Grade(e.target.value as Boat1GradeFilter)}>
               <option value="">指定なし</option>
               <option value="A1">A1</option>
               <option value="A2">A2</option>
               <option value="B1">B1</option>
               <option value="B2">B2</option>
+              <option value="B1以下">B1以下（B1/B2）</option>
             </select>
+          </label>
+          <label className="boat-toggle-check">
+            <input type="checkbox" checked={singleFlying} onChange={(e) => setSingleFlying(e.target.checked)} />
+            <span>単独Fあり（展示）</span>
+          </label>
+          <label className="boat-toggle-check">
+            <input type="checkbox" checked={nonStandardEntry} onChange={(e) => setNonStandardEntry(e.target.checked)} />
+            <span>非枠なり進入（展示）</span>
           </label>
           <label className="boat-toggle-check">
             <input type="checkbox" checked={requireComplete} onChange={(e) => setRequireComplete(e.target.checked)} />
@@ -315,6 +394,24 @@ export function PracticePortal({ token }: { token: string }) {
               <h2>3. 予想買い目入力</h2>
               <span>合計投資: {fmtYen(totalDraftStake)}</span>
             </div>
+            <div className="practice-predictor-row">
+              <label>
+                予想者タグ
+                <input
+                  type="text"
+                  list="practice-predictor-list"
+                  placeholder="例: poire / soso / petit"
+                  maxLength={64}
+                  value={predictor}
+                  onChange={(e) => setPredictor(e.target.value)}
+                />
+              </label>
+              <datalist id="practice-predictor-list">
+                {Array.from(new Set(["soso", "poire", "petit", ...(stats?.availablePredictors ?? [])])).map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </div>
             <form onSubmit={(e) => { void submitCheck(e); }} className="practice-bet-form">
               {bets.map((bet, idx) => (
                 <div key={bet.id} className="practice-bet-row">
@@ -413,6 +510,17 @@ export function PracticePortal({ token }: { token: string }) {
                 </div>
               </dl>
 
+              {checkResult.missReasonTags.length > 0 && (
+                <div className="practice-miss-tags">
+                  <span className="practice-miss-tags-label">外れ理由候補:</span>
+                  <div className="practice-tag-list">
+                    {checkResult.missReasonTags.map((tag) => (
+                      <span key={tag.code} className="practice-tag">{tag.label}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="practice-result-grid">
                 <div>
                   <h3>公式着順・払戻</h3>
@@ -508,6 +616,129 @@ export function PracticePortal({ token }: { token: string }) {
           )}
         </>
       )}
+
+      <section className="panel">
+        <div className="section-heading">
+          <h2>5. 練習成績ダッシュボード</h2>
+          <div className="practice-stats-controls">
+            <label>
+              予想者フィルタ
+              <select value={statsPredictor} onChange={(e) => setStatsPredictor(e.target.value)}>
+                <option value="">全員（合計）</option>
+                {stats?.availablePredictors.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="secondary" disabled={loadingStats} onClick={() => { void fetchStats(statsPredictor); }}>
+              {loadingStats ? "更新中..." : "再集計"}
+            </button>
+          </div>
+        </div>
+
+        {!stats || stats.overall.totalChecks === 0 ? (
+          <p className="boat-muted">まだ練習履歴がありません。答え合わせを実行すると成績が自動記録されます。</p>
+        ) : (
+          <>
+            <dl className="studio-metrics practice-summary-metrics">
+              <div>
+                <dt>対象レース数 (n)</dt>
+                <dd>
+                  n={stats.overall.n}
+                  {stats.overall.totalChecks > stats.overall.n ? `（見送り含め ${stats.overall.totalChecks}件）` : ""}
+                </dd>
+              </div>
+              <div>
+                <dt>的中率</dt>
+                <dd>
+                  {stats.overall.hitRate === null
+                    ? "—"
+                    : `${(stats.overall.hitRate * 100).toFixed(1)}% (${stats.overall.hitCount}/${stats.overall.n})`}
+                </dd>
+              </div>
+              <div>
+                <dt>回収率</dt>
+                <dd>{stats.overall.roi === null ? "—" : `${(stats.overall.roi * 100).toFixed(1)}%`}</dd>
+              </div>
+              <div>
+                <dt>収支（投資 / 払戻）</dt>
+                <dd className={stats.overall.totalNetYen > 0 ? "practice-pos" : stats.overall.totalNetYen < 0 ? "practice-neg" : ""}>
+                  {stats.overall.totalNetYen > 0 ? "+" : ""}{fmtYen(stats.overall.totalNetYen)}
+                  {" "}({fmtYen(stats.overall.totalStakeYen)} / {fmtYen(stats.overall.totalPayoutYen)})
+                </dd>
+              </div>
+            </dl>
+
+            {stats.overall.lowSample && (
+              <p className="boat-muted">
+                ※ サンプル数（n={stats.overall.n}）が小さいため、ここでの数値は参考値です。傾向の断定は避けてください。
+              </p>
+            )}
+
+            <div className="practice-stats-grid">
+              <StatsBucketTable title="条件別：単独F（展示）" buckets={stats.byCondition.singleFlying} />
+              <StatsBucketTable title="条件別：進入（展示）" buckets={stats.byCondition.nonStandardEntry} />
+              <StatsBucketTable title="条件別：1号艇級別" buckets={stats.byCondition.boat1Grade} />
+              <StatsBucketTable title="条件別：A1艇数" buckets={stats.byCondition.a1Count} />
+              <StatsBucketTable title="券種別（点数ベース）" buckets={stats.byTicketType} />
+              <StatsBucketTable title="開催場別" buckets={stats.byVenue} />
+            </div>
+
+            {stats.missReasonCounts.length > 0 && (
+              <div className="practice-miss-summary">
+                <h3>外れ理由タグ集計</h3>
+                <div className="practice-tag-list">
+                  {stats.missReasonCounts.map((item) => (
+                    <span key={item.code} className="practice-tag">
+                      {item.label}: {item.count}件
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {stats.recentHistory.length > 0 && (
+              <div className="practice-recent-history">
+                <h3>最近の答え合わせ履歴（直近{Math.min(10, stats.recentHistory.length)}件）</h3>
+                <div className="boat-md-table-wrap">
+                  <table className="boat-md-table">
+                    <thead>
+                      <tr>
+                        <th>日時</th>
+                        <th>レース</th>
+                        <th>予想者</th>
+                        <th>決まり手</th>
+                        <th>投資 / 払戻</th>
+                        <th>収支</th>
+                        <th>外れ理由候補</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stats.recentHistory.slice(0, 10).map((h, idx) => (
+                        <tr key={h.id ?? `${h.raceId}-${h.checkedAt}-${idx}`}>
+                          <td>{h.checkedAt.slice(0, 16).replace("T", " ")}</td>
+                          <td>{h.date} {h.venueName} {h.raceNumber}R</td>
+                          <td>{h.predictor ?? "—"}</td>
+                          <td>{h.kimarite ?? "—"}</td>
+                          <td>{fmtYen(h.totalStakeYen)} / {fmtYen(h.totalPayoutYen)}</td>
+                          <td className={h.totalNetYen > 0 ? "practice-pos" : h.totalNetYen < 0 ? "practice-neg" : ""}>
+                            {h.totalNetYen > 0 ? "+" : ""}{fmtYen(h.totalNetYen)}
+                          </td>
+                          <td>
+                            {h.missReasonTags.length > 0
+                              ? h.missReasonTags.map((t) => t.label).join(" / ")
+                              : h.isHit ? "的中" : h.betCount === 0 ? "見送り" : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </section>
     </>
   );
 }

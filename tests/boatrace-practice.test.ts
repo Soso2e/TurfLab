@@ -281,6 +281,18 @@ describe("boatrace practice API endpoints", () => {
         { boat: 5, name: "選手5", grade_original: "B1" },
         { boat: 6, name: "選手6", grade_original: "B2" },
       ],
+      exhibition: {
+        evidence: { url: "https://example.com/beforeinfo2", fetchedAt: "2026-12-08T08:20:00+09:00" },
+        entries: [
+          { boat: 1, course: 1, st: ".10", flying: false },
+          { boat: 2, course: 2, st: ".15", flying: false },
+          { boat: 3, course: 3, st: ".18", flying: false },
+          { boat: 4, course: 4, st: ".20", flying: false },
+          { boat: 5, course: 6, st: ".22", flying: false },
+          { boat: 6, course: 5, st: ".25", flying: false },
+        ],
+        times: { 1: 6.72, 2: 6.78, 3: 6.80, 4: 6.85, 5: 6.88, 6: 6.91 },
+      },
     });
     const r3Pending = makeSampleRecord({
       id: "2026-12-08-03-3",
@@ -414,5 +426,184 @@ describe("boatrace practice API endpoints", () => {
     expect(parsed.payouts.wide).toEqual({ "1-3": 180, "1-2": 140 });
     expect(parsed.payouts.win).toEqual({ "1": 150 });
     expect(parsed.payouts.place).toEqual({ "1": 110, "3": 160 });
+  });
+
+  it("filters weakness drill races with singleFlying, nonStandardEntry, and boat1Grade=B1以下", async () => {
+    const collector = await seedCollector();
+
+    // r1 (14-1): boat1=A1, exhibition boat6 flying=true (singleFlying), courses 1-6 (standard)
+    const sfRes = await collector.route(
+      new Request("https://internal/api/boatrace/practice/random?singleFlying=true"),
+    );
+    expect(sfRes.status).toBe(200);
+    const sfBody = (await sfRes.json()) as { race: { raceId: string }; poolCount: number };
+    expect(sfBody.poolCount).toBe(1);
+    expect(sfBody.race.raceId).toBe("2026-12-08-14-1");
+    expect("result" in sfBody.race).toBe(false);
+
+    // r2 (03-2): boat1=B1, exhibition boat6 course=5, boat5 course=6 (nonStandardEntry)
+    const nsRes = await collector.route(
+      new Request("https://internal/api/boatrace/practice/random?nonStandardEntry=true&boat1Grade=B1以下&venue=03"),
+    );
+    expect(nsRes.status).toBe(200);
+    const nsBody = (await nsRes.json()) as { race: { raceId: string }; poolCount: number };
+    expect(nsBody.poolCount).toBe(1);
+    expect(nsBody.race.raceId).toBe("2026-12-08-03-2");
+    expect("result" in nsBody.race).toBe(false);
+
+    // Combined impossible condition
+    const emptyRes = await collector.route(
+      new Request("https://internal/api/boatrace/practice/random?singleFlying=true&nonStandardEntry=true"),
+    );
+    expect(emptyRes.status).toBe(404);
+  });
+
+  it("saves check history with predictor tags and aggregates stats by predictor, venue, ticketType, and condition", async () => {
+    const collector = await seedCollector();
+
+    // 1. soso: hit on 14-1
+    const res1 = await collector.route(
+      new Request("https://internal/api/boatrace/practice/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raceId: "2026-12-08-14-1",
+          predictor: "soso",
+          bets: [{ ticketType: "trifecta", combination: "1-3-2", amountYen: 100 }],
+        }),
+      }),
+    );
+    expect(res1.status).toBe(200);
+    const body1 = (await res1.json()) as { predictor: string | null; historyId: number | null; missReasonTags: unknown[] };
+    expect(body1.predictor).toBe("soso");
+    expect(body1.historyId).toBeTypeOf("number");
+    expect(body1.missReasonTags).toEqual([]);
+
+    // 2. soso: miss on 03-2
+    const res2 = await collector.route(
+      new Request("https://internal/api/boatrace/practice/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raceId: "2026-12-08-03-2",
+          predictor: "soso",
+          bets: [{ ticketType: "trifecta", combination: "4-5-6", amountYen: 200 }],
+        }),
+      }),
+    );
+    expect(res2.status).toBe(200);
+
+    // 3. poire: miss on 14-1 (without predictor compatibility check + with predictor)
+    const res3 = await collector.route(
+      new Request("https://internal/api/boatrace/practice/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raceId: "2026-12-08-14-1",
+          predictor: "poire",
+          bets: [{ ticketType: "exacta", combination: "2-1", amountYen: 100 }],
+        }),
+      }),
+    );
+    expect(res3.status).toBe(200);
+
+    const sosoStatsRes = await collector.route(
+      new Request("https://internal/api/boatrace/practice/stats?predictor=soso"),
+    );
+    expect(sosoStatsRes.status).toBe(200);
+    const sosoStats = (await sosoStatsRes.json()) as {
+      predictor: string | null;
+      availablePredictors: string[];
+      overall: { n: number; hitCount: number; totalStakeYen: number; totalPayoutYen: number; totalNetYen: number; lowSample: boolean };
+      byVenue: { key: string; n: number }[];
+      byTicketType: { key: string; n: number }[];
+      byCondition: {
+        singleFlying: { key: string; n: number }[];
+        nonStandardEntry: { key: string; n: number }[];
+        boat1Grade: { key: string; n: number }[];
+        a1Count: { key: string; n: number }[];
+      };
+      missReasonCounts: { code: string; count: number }[];
+    };
+    expect(sosoStats.predictor).toBe("soso");
+    expect(sosoStats.availablePredictors).toEqual(["poire", "soso"]);
+    expect(sosoStats.overall.n).toBe(2);
+    expect(sosoStats.overall.hitCount).toBe(1);
+    expect(sosoStats.overall.totalStakeYen).toBe(300);
+    expect(sosoStats.overall.totalPayoutYen).toBe(1240);
+    expect(sosoStats.overall.totalNetYen).toBe(940);
+    expect(sosoStats.overall.lowSample).toBe(true);
+    expect(sosoStats.byVenue.map((v) => v.key).sort()).toEqual(["03", "14"]);
+    expect(sosoStats.byTicketType[0].key).toBe("trifecta");
+    expect(sosoStats.byCondition.singleFlying.find((b) => b.key === "true")?.n).toBe(1);
+    expect(sosoStats.byCondition.nonStandardEntry.find((b) => b.key === "true")?.n).toBe(1);
+    expect(sosoStats.byCondition.boat1Grade.find((b) => b.key === "B1以下")?.n).toBe(1);
+    expect(sosoStats.byCondition.a1Count.find((b) => b.key === "1")?.n).toBe(1);
+    expect(sosoStats.missReasonCounts.some((c) => c.code === "axis_out_of_top3")).toBe(true);
+
+    const allStatsRes = await collector.route(
+      new Request("https://internal/api/boatrace/practice/stats"),
+    );
+    const allStats = (await allStatsRes.json()) as { overall: { n: number } };
+    expect(allStats.overall.n).toBe(3);
+  });
+
+  it("generates machine-detected missReasonTags for misses and omits them on hits", () => {
+    const record = makeSampleRecord({
+      exhibition: {
+        evidence: { url: "https://example.com/beforeinfo", fetchedAt: "2026-12-08T08:20:00+09:00" },
+        entries: [
+          { boat: 1, course: 1, st: ".10", flying: false },
+          { boat: 2, course: 2, st: ".15", flying: false },
+          { boat: 3, course: 3, st: ".18", flying: false },
+          { boat: 4, course: 4, st: ".20", flying: false },
+          { boat: 5, course: 5, st: ".22", flying: false },
+          { boat: 6, course: 6, st: ".25", flying: true },
+        ],
+      },
+      result: {
+        status: "official",
+        evidence: { url: "https://example.com/result", fetchedAt: "2026-12-08T08:45:00+09:00" },
+        finishes: [
+          { boat: 1, position: "1" },
+          { boat: 6, position: "2" },
+          { boat: 2, position: "3" },
+          { boat: 3, position: "4" },
+          { boat: 4, position: "5" },
+          { boat: 5, position: "6" },
+        ],
+        payouts: { "1-6-2": 8500 },
+        popularity: { "1-6-2": 24 },
+        refundBoats: [],
+        courses: [
+          { boat: 1, course: 1, st: ".10", flying: false },
+          { boat: 2, course: 2, st: ".12", flying: false },
+          { boat: 3, course: 4, st: ".15", flying: false },
+          { boat: 4, course: 3, st: ".18", flying: false },
+          { boat: 5, course: 5, st: ".20", flying: false },
+          { boat: 6, course: 6, st: ".21", flying: false },
+        ],
+      },
+    });
+
+    const missEval = evaluatePracticeBets(record, [
+      { ticketType: "trifecta", combination: "3-4-5", amountYen: 100 },
+    ]);
+    const codes = missEval.missReasonTags.map((t) => t.code);
+    expect(codes).toContain("axis_out_of_top3");
+    expect(codes).toContain("no_boat1_head");
+    expect(codes).toContain("course_changed");
+    expect(codes).toContain("single_flying_in_top3");
+    expect(codes).toContain("upset_payout");
+
+    const reversedEval = evaluatePracticeBets(record, [
+      { ticketType: "trifecta", combination: "6-1-2", amountYen: 100 },
+    ]);
+    expect(reversedEval.missReasonTags.map((t) => t.code)).toContain("order_reversed");
+
+    const hitEval = evaluatePracticeBets(record, [
+      { ticketType: "trifecta", combination: "1-6-2", amountYen: 100 },
+    ]);
+    expect(hitEval.missReasonTags).toEqual([]);
   });
 });

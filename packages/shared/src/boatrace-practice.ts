@@ -156,6 +156,13 @@ export interface PracticeFilterOptions {
   boat1Grades?: Grade[];
   excludeIds?: string[];
   requireComplete?: boolean;
+  singleFlying?: boolean;
+  nonStandardEntry?: boolean;
+}
+
+export interface PracticeMissReasonTag {
+  code: string;
+  label: string;
 }
 
 export interface PracticeBetInput {
@@ -197,6 +204,9 @@ export interface PracticeCheckResult {
   venueName: string;
   raceNumber: number;
   cutoff: string | null;
+  predictor?: string | null;
+  historyId?: number | null;
+  checkedAt?: string;
   officialResult: {
     status: "official" | "void";
     finishes: { boat: number; position: string; name: string | null; grade: Grade | null }[];
@@ -213,6 +223,7 @@ export interface PracticeCheckResult {
     courseComparisons: PracticeCourseComparison[];
   };
   betResults: PracticeBetEvaluation[];
+  missReasonTags: PracticeMissReasonTag[];
   summary: {
     betCount: number;
     hitCount: number;
@@ -223,6 +234,62 @@ export interface PracticeCheckResult {
     totalNetYen: number;
     roi: number | null;
   };
+}
+
+export interface PracticeHistoryEntry {
+  id?: number;
+  raceId: string;
+  date: string;
+  venue: string;
+  venueName: string;
+  raceNumber: number;
+  predictor: string | null;
+  checkedAt: string;
+  betCount: number;
+  hitCount: number;
+  refundCount: number;
+  isHit: boolean;
+  totalStakeYen: number;
+  totalPayoutYen: number;
+  totalNetYen: number;
+  kimarite: string | null;
+  top3Popularity: number | null;
+  hasSingleFlying: boolean;
+  nonStandardEntry: boolean;
+  boat1Grade: Grade | null;
+  a1Count: number;
+  missReasonTags: PracticeMissReasonTag[];
+  bets: PracticeBetEvaluation[];
+}
+
+export interface PracticeStatsBucket {
+  key: string;
+  label: string;
+  n: number;
+  totalChecks: number;
+  hitCount: number;
+  hitRate: number | null;
+  totalStakeYen: number;
+  totalPayoutYen: number;
+  totalNetYen: number;
+  roi: number | null;
+  lowSample: boolean;
+}
+
+export interface PracticeStatsResponse {
+  predictor: string | null;
+  availablePredictors: string[];
+  overall: PracticeStatsBucket;
+  byVenue: PracticeStatsBucket[];
+  byTicketType: PracticeStatsBucket[];
+  byCondition: {
+    singleFlying: PracticeStatsBucket[];
+    nonStandardEntry: PracticeStatsBucket[];
+    boat1Grade: PracticeStatsBucket[];
+    a1Count: PracticeStatsBucket[];
+  };
+  missReasonCounts: { code: string; label: string; count: number }[];
+  recentHistory: PracticeHistoryEntry[];
 }
 
 const RACE_ID_PATTERN = /^\d{4}-\d{2}-\d{2}-(?:0[1-9]|1\d|2[0-4])-(?:0?[1-9]|1[0-2])$/;
@@ -399,6 +466,36 @@ function fillFromBoatExhibition(
   }
 }
 
+export function hasPreRaceSingleFlying(preRace: PracticePreRaceInfo): boolean {
+  return preRace.exhibition.entries.filter((e) => e.flying === true).length === 1;
+}
+
+export function hasPreRaceNonStandardEntry(preRace: PracticePreRaceInfo): boolean {
+  const courses = preRace.exhibition.entries.map((e) => e.course);
+  if (!courses.every((c): c is number => c !== null)) return false;
+  return preRace.exhibition.entries.some((e) => e.course !== e.boat);
+}
+
+export function parsePracticeBoat1Grades(raw: string | null | undefined): Grade[] | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const result = new Set<Grade>();
+  for (const token of trimmed.split(",")) {
+    const part = token.trim();
+    if (!part) continue;
+    const upper = part.toUpperCase();
+    if (upper === "B1以下" || upper === "B1_OR_LOWER") {
+      result.add("B1");
+      result.add("B2");
+      continue;
+    }
+    if (["A1", "A2", "B1", "B2"].includes(upper)) {
+      result.add(upper as Grade);
+    }
+  }
+  return result.size > 0 ? [...result] : undefined;
+}
+
 export function matchesPracticeFilter(
   preRace: PracticePreRaceInfo,
   filter: PracticeFilterOptions,
@@ -418,6 +515,12 @@ export function matchesPracticeFilter(
   if (filter.boat1Grades?.length) {
     const boat1Grade = preRace.entries.find((e) => e.boat === 1)?.grade ?? null;
     if (!boat1Grade || !filter.boat1Grades.includes(boat1Grade)) return false;
+  }
+  if (filter.singleFlying && !hasPreRaceSingleFlying(preRace)) {
+    return false;
+  }
+  if (filter.nonStandardEntry && !hasPreRaceNonStandardEntry(preRace)) {
+    return false;
   }
   if (filter.requireComplete !== false) {
     if (!preRace.dataCompleteness.hasRacelist || !preRace.dataCompleteness.hasExhibition) {
@@ -459,6 +562,7 @@ export function normalizePracticeCombination(
 export function parsePracticeCheckRequest(body: unknown): {
   raceId: string;
   bets: PracticeBetInput[];
+  predictor: string | null;
 } {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error("リクエストボディがJSONオブジェクトではありません");
@@ -469,6 +573,17 @@ export function parsePracticeCheckRequest(body: unknown): {
   }
   if (!Array.isArray(raw.bets) || raw.bets.length > 50) {
     throw new Error("betsは0〜50件の配列で指定してください");
+  }
+  let predictor: string | null = null;
+  if (raw.predictor !== undefined && raw.predictor !== null) {
+    if (typeof raw.predictor !== "string") {
+      throw new Error("predictorは文字列で指定してください");
+    }
+    const trimmed = raw.predictor.trim();
+    if (trimmed.length > 64) {
+      throw new Error("predictorは64文字以内で指定してください");
+    }
+    predictor = trimmed || null;
   }
   const bets: PracticeBetInput[] = raw.bets.map((item, idx) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -495,7 +610,7 @@ export function parsePracticeCheckRequest(body: unknown): {
     }
     return { ticketType, combination, amountYen };
   });
-  return { raceId: raw.raceId, bets };
+  return { raceId: raw.raceId, bets, predictor };
 }
 
 function buildWinningCombinations(finishes: { boat: number; position: string }[]) {
@@ -622,6 +737,104 @@ function buildDiffSummary(
     return { matchedCount, diffSummary: `全艇3着外（${posDetails}）` };
   }
   return { matchedCount, diffSummary: `${matchedCount}艇が3着内（${posDetails}）` };
+}
+
+export function computeMissReasonTags(params: {
+  status: "official" | "void";
+  betResults: PracticeBetEvaluation[];
+  hitCount: number;
+  top3: number[];
+  winningTrifecta: string[];
+  trifectaPopularity?: Record<string, number>;
+  courseComparisons: PracticeCourseComparison[];
+  preExhibition?: { boat: number; flying?: boolean | null }[];
+}): PracticeMissReasonTag[] {
+  const {
+    status,
+    betResults,
+    hitCount,
+    top3,
+    winningTrifecta,
+    trifectaPopularity,
+    courseComparisons,
+    preExhibition,
+  } = params;
+
+  if (status === "void" || betResults.length === 0 || hitCount > 0) return [];
+  if (!betResults.some((b) => b.status === "miss")) return [];
+
+  const tags: PracticeMissReasonTag[] = [];
+
+  // 1. 軸艇が3着外
+  const leadCounts = new Map<number, number>();
+  for (const bet of betResults) {
+    const leadBoat = Number(bet.combination.split("-")[0]);
+    if (Number.isInteger(leadBoat)) {
+      leadCounts.set(leadBoat, (leadCounts.get(leadBoat) ?? 0) + 1);
+    }
+  }
+  let axisBoat: number | null = null;
+  let maxCount = -1;
+  for (const [boat, count] of leadCounts.entries()) {
+    if (count > maxCount) {
+      maxCount = count;
+      axisBoat = boat;
+    }
+  }
+  if (axisBoat !== null && top3.length > 0 && !top3.includes(axisBoat)) {
+    tags.push({ code: "axis_out_of_top3", label: "軸艇が3着外" });
+  }
+
+  // 2. 1号頭シナリオ未購入
+  if (top3[0] === 1) {
+    const hasBoat1Scenario = betResults.some((bet) => {
+      const boats = bet.combination.split("-").map(Number);
+      if (bet.ticketType === "win" || bet.ticketType === "exacta" || bet.ticketType === "trifecta") {
+        return boats[0] === 1;
+      }
+      return boats.includes(1);
+    });
+    if (!hasBoat1Scenario) {
+      tags.push({ code: "no_boat1_head", label: "1号頭シナリオ未購入" });
+    }
+  }
+
+  // 3. 進入変化あり
+  if (courseComparisons.some((c) => c.changed)) {
+    tags.push({ code: "course_changed", label: "進入変化あり" });
+  }
+
+  // 4. 単独F艇が3着内
+  const flyingBoats = (preExhibition ?? []).filter((e) => e.flying === true).map((e) => e.boat);
+  if (flyingBoats.length === 1 && top3.includes(flyingBoats[0])) {
+    tags.push({ code: "single_flying_in_top3", label: "単独F艇が3着内" });
+  }
+
+  // 5. 着順違い（構成艇は3着内）
+  if (
+    betResults.some(
+      (b) =>
+        b.status === "miss" &&
+        b.ticketType !== "win" &&
+        b.ticketType !== "place" &&
+        b.matchedCount === b.combination.split("-").length,
+    )
+  ) {
+    tags.push({ code: "order_reversed", label: "着順違い（構成艇は3着内）" });
+  }
+
+  // 6. 波乱決着（10番人気以下）
+  if (
+    trifectaPopularity &&
+    winningTrifecta.some((combo) => {
+      const pop = trifectaPopularity[combo];
+      return typeof pop === "number" && pop >= 10;
+    })
+  ) {
+    tags.push({ code: "upset_payout", label: "波乱決着（10番人気以下）" });
+  }
+
+  return tags;
 }
 
 export function evaluatePracticeBets(
@@ -766,6 +979,16 @@ export function evaluatePracticeBets(
     (b) => b.status === "hit" || b.status === "payout_unavailable",
   ).length;
   const refundCount = betResults.filter((b) => b.status === "refund").length;
+  const missReasonTags = computeMissReasonTags({
+    status: result.status,
+    betResults,
+    hitCount,
+    top3,
+    winningTrifecta: winningCombinations.trifecta,
+    trifectaPopularity: result.popularity,
+    courseComparisons,
+    preExhibition: options?.preExhibition ?? record.exhibition?.entries ?? [],
+  });
 
   return {
     raceId: record.id,
@@ -790,6 +1013,7 @@ export function evaluatePracticeBets(
       courseComparisons,
     },
     betResults,
+    missReasonTags,
     summary: {
       betCount: betResults.length,
       hitCount,
@@ -801,4 +1025,185 @@ export function evaluatePracticeBets(
       roi: totalStakeYen > 0 ? totalPayoutYen / totalStakeYen : null,
     },
   };
+}
+
+const LOW_SAMPLE_THRESHOLD = 10;
+
+function createMutableBucket(key: string, label: string) {
+  return {
+    key,
+    label,
+    n: 0,
+    totalChecks: 0,
+    hitCount: 0,
+    totalStakeYen: 0,
+    totalPayoutYen: 0,
+  };
+}
+
+function finalizeBucket(raw: ReturnType<typeof createMutableBucket>): PracticeStatsBucket {
+  const totalNetYen = raw.totalPayoutYen - raw.totalStakeYen;
+  return {
+    key: raw.key,
+    label: raw.label,
+    n: raw.n,
+    totalChecks: raw.totalChecks,
+    hitCount: raw.hitCount,
+    hitRate: raw.n > 0 ? raw.hitCount / raw.n : null,
+    totalStakeYen: raw.totalStakeYen,
+    totalPayoutYen: raw.totalPayoutYen,
+    totalNetYen,
+    roi: raw.totalStakeYen > 0 ? raw.totalPayoutYen / raw.totalStakeYen : null,
+    lowSample: raw.n < LOW_SAMPLE_THRESHOLD,
+  };
+}
+
+function addRaceToBucket(bucket: ReturnType<typeof createMutableBucket>, entry: PracticeHistoryEntry) {
+  bucket.totalChecks += 1;
+  if (entry.betCount > 0 && entry.totalStakeYen > 0) {
+    bucket.n += 1;
+    if (entry.isHit) bucket.hitCount += 1;
+    bucket.totalStakeYen += entry.totalStakeYen;
+    bucket.totalPayoutYen += entry.totalPayoutYen;
+  }
+}
+
+export function summarizePracticeHistory(
+  entries: PracticeHistoryEntry[],
+  options?: {
+    predictor?: string | null;
+    availablePredictors?: string[];
+    recentLimit?: number;
+  },
+): PracticeStatsResponse {
+  const overallMut = createMutableBucket("all", "全体");
+  const venueMap = new Map<string, ReturnType<typeof createMutableBucket>>();
+  const ticketMap = new Map<PracticeTicketType, ReturnType<typeof createMutableBucket>>();
+  const singleFlyingMap = new Map<string, ReturnType<typeof createMutableBucket>>([
+    ["true", createMutableBucket("true", "単独Fあり")],
+    ["false", createMutableBucket("false", "単独Fなし")],
+  ]);
+  const nonStandardMap = new Map<string, ReturnType<typeof createMutableBucket>>([
+    ["true", createMutableBucket("true", "非枠なり進入")],
+    ["false", createMutableBucket("false", "枠なり進入")],
+  ]);
+  const boat1GradeMap = new Map<string, ReturnType<typeof createMutableBucket>>([
+    ["A1", createMutableBucket("A1", "1号艇 A1")],
+    ["A2", createMutableBucket("A2", "1号艇 A2")],
+    ["B1以下", createMutableBucket("B1以下", "1号艇 B1以下")],
+  ]);
+  const a1CountMap = new Map<string, ReturnType<typeof createMutableBucket>>();
+  const missReasonMap = new Map<string, { code: string; label: string; count: number }>();
+
+  for (const entry of entries) {
+    addRaceToBucket(overallMut, entry);
+
+    let vBucket = venueMap.get(entry.venue);
+    if (!vBucket) {
+      vBucket = createMutableBucket(entry.venue, entry.venueName || entry.venue);
+      venueMap.set(entry.venue, vBucket);
+    }
+    addRaceToBucket(vBucket, entry);
+
+    const sfBucket = singleFlyingMap.get(entry.hasSingleFlying ? "true" : "false")!;
+    addRaceToBucket(sfBucket, entry);
+
+    const nsBucket = nonStandardMap.get(entry.nonStandardEntry ? "true" : "false")!;
+    addRaceToBucket(nsBucket, entry);
+
+    const b1Key =
+      entry.boat1Grade === "A1"
+        ? "A1"
+        : entry.boat1Grade === "A2"
+          ? "A2"
+          : entry.boat1Grade === "B1" || entry.boat1Grade === "B2"
+            ? "B1以下"
+            : "unknown";
+    let b1Bucket = boat1GradeMap.get(b1Key);
+    if (!b1Bucket) {
+      b1Bucket = createMutableBucket("unknown", "1号艇 不明");
+      boat1GradeMap.set("unknown", b1Bucket);
+    }
+    addRaceToBucket(b1Bucket, entry);
+
+    const a1Key = String(entry.a1Count);
+    let a1Bucket = a1CountMap.get(a1Key);
+    if (!a1Bucket) {
+      a1Bucket = createMutableBucket(a1Key, `A1 ${entry.a1Count}艇`);
+      a1CountMap.set(a1Key, a1Bucket);
+    }
+    addRaceToBucket(a1Bucket, entry);
+
+    for (const bet of entry.bets) {
+      let tBucket = ticketMap.get(bet.ticketType);
+      if (!tBucket) {
+        tBucket = createMutableBucket(bet.ticketType, PRACTICE_TICKET_LABELS[bet.ticketType]);
+        ticketMap.set(bet.ticketType, tBucket);
+      }
+      tBucket.totalChecks += 1;
+      tBucket.n += 1;
+      if (bet.status === "hit" || bet.status === "payout_unavailable") {
+        tBucket.hitCount += 1;
+      }
+      tBucket.totalStakeYen += bet.amountYen;
+      tBucket.totalPayoutYen += bet.payoutYen;
+    }
+
+    for (const tag of entry.missReasonTags) {
+      const existing = missReasonMap.get(tag.code);
+      if (existing) existing.count += 1;
+      else missReasonMap.set(tag.code, { code: tag.code, label: tag.label, count: 1 });
+    }
+  }
+
+  const byVenue = [...venueMap.values()]
+    .map(finalizeBucket)
+    .sort((a, b) => b.n - a.n || a.key.localeCompare(b.key));
+
+  const byTicketType = PRACTICE_TICKET_TYPES
+    .map((t) => ticketMap.get(t))
+    .filter((b): b is NonNullable<typeof b> => Boolean(b))
+    .map(finalizeBucket);
+
+  const boat1Order = ["A1", "A2", "B1以下", "unknown"];
+  const boat1GradeBuckets = boat1Order
+    .map((k) => boat1GradeMap.get(k))
+    .filter((b): b is NonNullable<typeof b> => Boolean(b))
+    .filter((b) => kHasData(b) || kDefaultGrade(b.key))
+    .map(finalizeBucket);
+
+  const a1CountBuckets = [...a1CountMap.values()]
+    .map(finalizeBucket)
+    .sort((a, b) => Number(a.key) - Number(b.key));
+
+  const missReasonCounts = [...missReasonMap.values()].sort((a, b) => b.count - a.count);
+
+  const recentLimit = options?.recentLimit ?? 20;
+  const recentHistory = [...entries]
+    .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))
+    .slice(0, recentLimit);
+
+  return {
+    predictor: options?.predictor ?? null,
+    availablePredictors: options?.availablePredictors ?? [],
+    overall: finalizeBucket(overallMut),
+    byVenue,
+    byTicketType,
+    byCondition: {
+      singleFlying: [...singleFlyingMap.values()].map(finalizeBucket),
+      nonStandardEntry: [...nonStandardMap.values()].map(finalizeBucket),
+      boat1Grade: boat1GradeBuckets,
+      a1Count: a1CountBuckets,
+    },
+    missReasonCounts,
+    recentHistory,
+  };
+}
+
+function kHasData(b: ReturnType<typeof createMutableBucket>): boolean {
+  return b.totalChecks > 0;
+}
+
+function kDefaultGrade(key: string): boolean {
+  return key === "A1" || key === "A2" || key === "B1以下";
 }
