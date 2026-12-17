@@ -875,4 +875,127 @@ describe("研究スタジオ拡張（新規集計軸・前半後半・買い方�
       database.close();
     }
   });
+
+  it("archiveとresearch-dayに全国・当地勝率とモーター2連率を投入し、無風・結果気象を補完する", async () => {
+    const weatherHtml = `
+      <div class="weather1">
+        <div class="weather1_bodyUnit is-direction"><span class="weather1_bodyUnitLabelData">20.0℃</span></div>
+        <div class="weather1_bodyUnit is-weather"><span class="weather1_bodyUnitLabelTitle">晴</span></div>
+        <div class="weather1_bodyUnit is-wind"><span class="weather1_bodyUnitLabelData">無風</span></div>
+        <div class="weather1_bodyUnit is-windDirection"><p class="weather1_bodyUnitImage is-wind1"></p></div>
+        <div class="weather1_bodyUnit is-waterTemperature"><span class="weather1_bodyUnitLabelData">18.0℃</span></div>
+        <div class="weather1_bodyUnit is-wave"><span class="weather1_bodyUnitLabelData">0cm</span></div>
+      </div>`;
+    const resultWithWeather = parseResult({
+      html: `${payouts(["1-2-3/1,000"], [[1, 1], [2, 2], [3, 3], [4, 4]])}${weatherHtml}`,
+      evidence: evidence(resultUrl),
+    })!;
+    expect(resultWithWeather.weather).toEqual({
+      weather: "晴",
+      temperatureC: 20,
+      windSpeedM: 0,
+      windDirection: 1,
+      waterTemperatureC: 18,
+      waveCm: 0,
+    });
+
+    const database = new DatabaseSync(":memory:");
+    try {
+      const sql = { exec: (query: string, ...bind: (string | number)[]) => {
+        const statement = database.prepare(query);
+        const read = query.trimStart().startsWith("SELECT");
+        if (!read) statement.run(...bind);
+        const rows = read ? statement.all(...bind) : [];
+        return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
+      } } as unknown as SqlStorage;
+      const state = {
+        storage: { sql, get: async () => undefined, put: async () => {} },
+      } as unknown as DurableObjectState;
+      const gradeHtml = '<table><tbody><tr><td class="is-G1b"></td><td><a href="/owpc/pc/race/raceindex?jcd=12">住之江</a></td></tr></tbody></table>';
+      const collector = new BoatCollector(state, { page: async (url: string) => ({ html: gradeHtml, evidence: evidence(url) }) });
+      await collector.route(new Request("http://localhost/api/boatrace/history"));
+      const rec: BoatRecord = {
+        ...race,
+        result: resultWithWeather,
+      };
+      sql.exec("INSERT INTO boat_races VALUES (?, ?, ?, ?, 0, 0)", race.id, date, JSON.stringify(rec), Date.parse(cutoff));
+      sql.exec(
+        "INSERT INTO boat_official_observations VALUES (?, 'racelist', 'pre-cutoff', 100, ?)",
+        race.id,
+        JSON.stringify({
+          raceId: race.id,
+          kind: "racelist",
+          phase: "pre-cutoff",
+          cutoff,
+          evidence: evidence(officialUrl("racelist", date, "12", 1), freezeTime.toISOString()),
+          complete: true,
+          entries: [1, 2, 3, 4, 5, 6].map((boat) => ({
+            boat,
+            racerId: `400${boat}`,
+            name: `選手${boat}`,
+            grade: "A1",
+            flyingCount: 0,
+            lateCount: 0,
+            avgSt: 0.15,
+            nationalWinRate: 7.0 - boat * 0.2,
+            national2Rate: 50,
+            national3Rate: 65,
+            localWinRate: 6.8 - boat * 0.2,
+            local2Rate: 48,
+            local3Rate: 62,
+            motorNo: 10 + boat,
+            motor2Rate: 42.5 - boat,
+            motor3Rate: 58,
+            boatNo: 20 + boat,
+            boat2Rate: 35,
+            boat3Rate: 50,
+          })),
+        }),
+      );
+      sql.exec(
+        "INSERT INTO boat_official_observations VALUES (?, 'beforeinfo', 'post-cutoff', 6, ?)",
+        race.id,
+        JSON.stringify({
+          raceId: race.id,
+          kind: "beforeinfo",
+          phase: "post-cutoff",
+          cutoff,
+          evidence: evidence(officialUrl("beforeinfo", date, "12", 1), `${date}T12:10:00+09:00`),
+          complete: true,
+          entries: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, course: boat, st: ".12", flying: false })),
+          times: { 1: 6.71, 2: 6.72, 3: 6.73, 4: 6.74, 5: 6.75, 6: 6.76 },
+          weather: { weather: "曇り", temperatureC: 19, windSpeedM: 2, windDirection: 3, waterTemperatureC: 17, waveCm: 1 },
+        }),
+      );
+
+      const archiveRes = await collector.route(new Request(`http://localhost/api/boatrace/archive?date=${date}`));
+      expect(archiveRes.status).toBe(200);
+      const archiveBody = await archiveRes.json() as { records: BoatRecord[] };
+      expect(archiveBody.records[0].entries[0]).toMatchObject({
+        nationalWinRate: 6.8,
+        localWinRate: 6.6,
+        motor2Rate: 41.5,
+      });
+      expect(archiveBody.records[0].exhibition?.weather).toMatchObject({ weather: "曇り", windSpeedM: 2, waveCm: 1 });
+
+      const researchRes = await collector.route(new Request(`http://localhost/api/boatrace/research-day?date=${date}`));
+      expect(researchRes.status).toBe(200);
+      const researchBody = await researchRes.json() as { records: BoatRecord[] };
+      expect(researchBody.records[0].entries[0]).toMatchObject({
+        nationalWinRate: 6.8,
+        localWinRate: 6.6,
+        motor2Rate: 41.5,
+      });
+      // research-day の records.exhibition には post-cutoff beforeinfo を混入させない
+      expect(researchBody.records[0].exhibition).toBeUndefined();
+
+      const studioRes = await collector.route(new Request(`http://localhost/api/boatrace/research-day?date=${date}&view=studio`));
+      expect(studioRes.status).toBe(200);
+      const studioBody = await studioRes.json() as { races: { groups: { weather: string; wind: string; wave: string }; metrics: { wind: number | null; wave: number | null } }[] };
+      expect(studioBody.races[0].groups).toMatchObject({ weather: "晴", wind: "0〜1m", wave: "0〜1cm" });
+      expect(studioBody.races[0].metrics).toMatchObject({ wind: 0, wave: 0 });
+    } finally {
+      database.close();
+    }
+  });
 });

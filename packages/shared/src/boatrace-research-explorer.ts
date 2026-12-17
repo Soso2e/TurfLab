@@ -1,5 +1,5 @@
 import { classifySigma, gradeFeatures } from "./boatrace-b11";
-import type { BoatExhibition, BoatRecord, BoatWeather, Grade } from "./boatrace";
+import { mergeWeather, type BoatExhibition, type BoatRecord, type BoatWeather, type Grade } from "./boatrace";
 
 export const TICKETS = { exacta: "2連単", trifecta: "3連単", trio: "3連複" } as const;
 export type TicketKind = keyof typeof TICKETS;
@@ -126,8 +126,8 @@ export function researchRaces(days: ResearchDay[]) {
       const cutoff = cutoffs.get(race.id)!;
       const forecast = forecasts.get(race.id);
       const frozen = forecast && before(forecast.frozenAt, Math.min(cutoff, Date.parse(forecast.cutoff))) ? forecast : undefined;
-      const weather = latestWeather.get(race.id)?.weather
-        ?? (before(race.exhibition?.evidence?.fetchedAt, cutoff) ? race.exhibition?.weather : undefined);
+      const preExWeather = before(race.exhibition?.evidence?.fetchedAt, cutoff) ? race.exhibition?.weather : undefined;
+      const weather = mergeWeather(latestWeather.get(race.id)?.weather, preExWeather, race.result?.weather);
       const preExhibition = before(race.exhibition?.evidence?.fetchedAt, cutoff) ? race.exhibition : undefined;
       const obsExhibition = latestExhibition.get(race.id);
       const preFreeze = before(race.freeze?.evidence?.exhibition?.fetchedAt, cutoff) ? race.freeze : undefined;

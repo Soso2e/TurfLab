@@ -14,7 +14,14 @@ export interface BoatRace {
   number: number;
   cutoff: string | null;
   program: Evidence;
-  entries: { boat: number; name: string; grade_original: Grade | null }[];
+  entries: {
+    boat: number;
+    name: string;
+    grade_original: Grade | null;
+    nationalWinRate?: number | null;
+    localWinRate?: number | null;
+    motor2Rate?: number | null;
+  }[];
 }
 
 export interface Evidence {
@@ -103,6 +110,8 @@ export interface BoatResult {
   researchPayouts?: Partial<Record<"exacta" | "trio", Record<string, number>>>;
   /** Official result popularity by winning trifecta combination; absent for legacy/missing data. */
   popularity?: Record<string, number>;
+  /** Official race-result weather parsed from raceresult page, when available. */
+  weather?: BoatWeather;
   special?: { per100: number; winning: string[] };
   refundBoats: number[];
   courses: Exhibition[];
@@ -118,6 +127,33 @@ export interface BoatRecord extends BoatRace {
 }
 
 export class BoatDataMissing extends Error {}
+
+/** Returns true when a BoatWeather object has at least one non-null observation. */
+export function hasWeatherData(weather: BoatWeather | null | undefined): weather is BoatWeather {
+  if (!weather) return false;
+  return weather.weather !== null || weather.temperatureC !== null || weather.windSpeedM !== null
+    || weather.windDirection !== null || weather.waterTemperatureC !== null || weather.waveCm !== null;
+}
+
+/** Merges multiple BoatWeather sources in priority order, filling null fields from later sources. */
+export function mergeWeather(...sources: (BoatWeather | null | undefined)[]): BoatWeather | undefined {
+  const valid = sources.filter(hasWeatherData);
+  if (!valid.length) return undefined;
+  const pick = <K extends keyof BoatWeather>(key: K): BoatWeather[K] => {
+    for (const src of valid) {
+      if (src[key] !== null && src[key] !== undefined) return src[key];
+    }
+    return null as BoatWeather[K];
+  };
+  return {
+    weather: pick("weather"),
+    temperatureC: pick("temperatureC"),
+    windSpeedM: pick("windSpeedM"),
+    windDirection: pick("windDirection"),
+    waterTemperatureC: pick("waterTemperatureC"),
+    waveCm: pick("waveCm"),
+  };
+}
 
 function requireData(condition: unknown, message: string): asserts condition {
   if (!condition) throw new BoatDataMissing(message);

@@ -1,4 +1,4 @@
-import { BOATS, type BoatExhibition, type BoatRecord, type BoatWeather, type Evidence } from "../../../packages/shared/src/boatrace";
+import { BOATS, hasWeatherData, type BoatExhibition, type BoatRecord, type BoatWeather, type Evidence } from "../../../packages/shared/src/boatrace";
 import {
   japanDate, officialUrl, parseBeforeInfoDetails, parsePageCutoff, parseRacelist,
   type BeforeInfoDetails, type BoatOfficialSource, type RacelistEntry,
@@ -135,13 +135,22 @@ export class BoatOfficialCollection {
     now, now, limit).toArray();
   }
 
-  async collect(now: number, live: boolean, saveExhibition: (id: string, cutoff: number, exhibition: BoatExhibition) => void) {
+  async collect(
+    now: number,
+    live: boolean,
+    saveExhibition: (id: string, cutoff: number, exhibition: BoatExhibition) => void,
+    saveRacelist?: (id: string, entries: RacelistEntry[]) => void,
+  ) {
     const jobs = this.due(now, live, OFFICIAL_BATCH);
-    await Promise.all(jobs.map((job) => this.capture(job, saveExhibition)));
+    await Promise.all(jobs.map((job) => this.capture(job, saveExhibition, saveRacelist)));
     return jobs.length;
   }
 
-  private async capture(job: Job, saveExhibition: (id: string, cutoff: number, exhibition: BoatExhibition) => void) {
+  private async capture(
+    job: Job,
+    saveExhibition: (id: string, cutoff: number, exhibition: BoatExhibition) => void,
+    saveRacelist?: (id: string, entries: RacelistEntry[]) => void,
+  ) {
     const race = JSON.parse(job.body) as BoatRecord;
     const historical = race.date < japanDate();
     let deadline = job.cutoff;
@@ -173,26 +182,32 @@ export class BoatOfficialCollection {
         ? raw.entries.length === 6 && raw.entries.every((entry) => entry.racerId && entry.grade)
         : quality === 6;
       const observation: Observation = { ...base, ...raw, complete };
-      if (raw.entries.length || (raw.kind === "beforeinfo" && Object.keys(raw.times).length)) {
+      if (raw.entries.length || (raw.kind === "beforeinfo" && (Object.keys(raw.times).length || hasWeatherData(raw.weather)))) {
         this.sql.exec(`INSERT INTO boat_official_observations VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(id, kind, phase) DO UPDATE SET quality = excluded.quality, body = excluded.body
           WHERE excluded.quality > boat_official_observations.quality OR
             (excluded.quality = boat_official_observations.quality AND
-              json_extract(boat_official_observations.body, '$.complete') = 0 AND json_extract(excluded.body, '$.complete') = 1)`,
+              json_extract(boat_official_observations.body, '$.complete') = 0 AND json_extract(excluded.body, '$.complete') = 1) OR
+            (json_extract(boat_official_observations.body, '$.weather.windSpeedM') IS NULL AND json_extract(excluded.body, '$.weather.windSpeedM') IS NOT NULL) OR
+            (json_extract(boat_official_observations.body, '$.weather.waveCm') IS NULL AND json_extract(excluded.body, '$.weather.waveCm') IS NOT NULL) OR
+            (json_extract(boat_official_observations.body, '$.weather.weather') IS NULL AND json_extract(excluded.body, '$.weather.weather') IS NOT NULL)`,
         job.id, job.kind, phase.phase, quality, JSON.stringify(observation));
       }
+      if (raw.kind === "racelist" && raw.entries.length > 0 && saveRacelist) {
+        saveRacelist(job.id, raw.entries);
+      }
+      if (raw.kind === "beforeinfo" && phase.phase === "pre-cutoff" && (complete || hasWeatherData(raw.weather))) {
+        saveExhibition(job.id, deadline, {
+          evidence: page.evidence,
+          entries: raw.entries,
+          times: raw.times,
+          ...(raw.tilts ? { tilts: raw.tilts } : {}),
+          ...(raw.weights ? { weights: raw.weights } : {}),
+          ...(raw.adjustedWeights ? { adjustedWeights: raw.adjustedWeights } : {}),
+          ...(raw.weather ? { weather: raw.weather } : {}),
+        });
+      }
       if (complete) {
-        if (raw.kind === "beforeinfo" && phase.phase === "pre-cutoff") {
-          saveExhibition(job.id, deadline, {
-            evidence: page.evidence,
-            entries: raw.entries,
-            times: raw.times,
-            ...(raw.tilts ? { tilts: raw.tilts } : {}),
-            ...(raw.weights ? { weights: raw.weights } : {}),
-            ...(raw.adjustedWeights ? { adjustedWeights: raw.adjustedWeights } : {}),
-            ...(raw.weather ? { weather: raw.weather } : {}),
-          });
-        }
         this.finish(job, 0, null, job.post_attempts);
         return;
       }

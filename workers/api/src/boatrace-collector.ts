@@ -1,6 +1,7 @@
 import { hash } from "../../../packages/shared/src/domain";
 import {
-  BOAT_STAKE, BoatDataMissing, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatExhibition, type BoatRecord, type BoatResult,
+  BOAT_STAKE, BoatDataMissing, freezeBoatRace, hasWeatherData, mergeWeather, settleBoatRace, summarizeBoatRaces,
+  type BoatExhibition, type BoatRecord, type BoatResult,
 } from "../../../packages/shared/src/boatrace";
 import {
   freezeB11, reconstructB11, summarizeB11, evaluateCourseGate, type B11ResearchItem, type B11ResearchRecord,
@@ -505,20 +506,63 @@ export class BoatCollector {
       }, now);
       const freezeWithFull = Object.keys(trifectaFull).length > 0
         ? { ...freeze, trifectaFull } : freeze;
+      const nextExhibition = exhibition.evidence
+        ? {
+            ...(race.exhibition ?? exhibition),
+            weather: mergeWeather(race.exhibition?.weather, exhibition.weather),
+          }
+        : race.exhibition;
+      const savedRace: BoatRecord = {
+        ...race,
+        ...(nextExhibition ? { exhibition: nextExhibition } : {}),
+        freeze: freezeWithFull,
+      };
       if (cycleStart(now.getTime()) !== cycle || !(await this.status()).enabled) return;
       delete race.issue;
       this.state.storage.transactionSync(() => {
         if (this.purchasesPaused() || Date.now() >= Date.parse(freeze.cutoff) || this.boughtIn(cycle) ||
           this.bankroll().balance < BET_COST || this.row(row.id)?.body !== row.body) return;
         this.sql.exec("INSERT INTO boat_auto_bets (race_id, hour, stake) VALUES (?, ?, ?)", race.id, cycle, BET_COST);
-        this.save({ ...race, freeze: freezeWithFull }, 0, cycle + CYCLE);
+        this.save(savedRace, 0, cycle + CYCLE);
       });
-      try { this.freezeResearch({ ...race, freeze: freezeWithFull }, now); } catch { /* 研究凍結の失敗で収集を止めない */ }
-      try { this.freezeShadowPredictions({ ...race, freeze: freezeWithFull }, now); } catch { /* 予測凍結の失敗で収集を止めない */ }
+      try { this.freezeResearch(savedRace, now); } catch { /* 研究凍結の失敗で収集を止めない */ }
+      try { this.freezeShadowPredictions(savedRace, now); } catch { /* 予測凍結の失敗で収集を止めない */ }
     } catch (err) {
       if (this.row(row.id)?.body !== row.body) return;
       this.save({ ...race, issue: message(err) }, Date.now() + 18_000, row.result_next);
     }
+  }
+
+  private saveRacelist = (id: string, entries: RacelistEntry[]) => {
+    const row = this.row(id);
+    if (!row) return;
+    const race = JSON.parse(row.body) as BoatRecord;
+    const { race: updated, changed } = this.applyRacelistStats(race, entries);
+    if (changed) this.save(updated, row.capture_next, row.result_next);
+  };
+
+  private applyRacelistStats(
+    race: BoatRecord,
+    entries: readonly Pick<RacelistEntry, "boat" | "nationalWinRate" | "localWinRate" | "motor2Rate">[],
+  ): { race: BoatRecord; changed: boolean } {
+    if (!race.entries.length || !entries.length) return { race, changed: false };
+    const byBoat = new Map(entries.map((e) => [e.boat, e]));
+    let changed = false;
+    const nextEntries = race.entries.map((entry) => {
+      const rl = byBoat.get(entry.boat);
+      if (!rl) return entry;
+      const nationalWinRate = entry.nationalWinRate ?? rl.nationalWinRate ?? null;
+      const localWinRate = entry.localWinRate ?? rl.localWinRate ?? null;
+      const motor2Rate = entry.motor2Rate ?? rl.motor2Rate ?? null;
+      if (
+        entry.nationalWinRate === nationalWinRate &&
+        entry.localWinRate === localWinRate &&
+        entry.motor2Rate === motor2Rate
+      ) return entry;
+      changed = true;
+      return { ...entry, nationalWinRate, localWinRate, motor2Rate };
+    });
+    return changed ? { race: { ...race, entries: nextEntries }, changed: true } : { race, changed: false };
   }
 
   private saveExhibition = (id: string, cutoff: number, exhibition: BoatExhibition) => {
@@ -526,11 +570,20 @@ export class BoatCollector {
     if (!row) return;
     const race = JSON.parse(row.body) as BoatRecord;
     const previous = race.exhibition;
-    if (previous?.evidence && Date.parse(previous.evidence.fetchedAt) < cutoff && exhibitionSize(previous) === 6) return;
+    let nextExhibition = exhibition;
+    if (previous?.evidence && Date.parse(previous.evidence.fetchedAt) < cutoff && exhibitionSize(previous) === 6) {
+      const mergedWeather = mergeWeather(previous.weather, exhibition.weather);
+      const weatherChanged = JSON.stringify(previous.weather ?? null) !== JSON.stringify(mergedWeather ?? null);
+      if (!weatherChanged) return;
+      nextExhibition = { ...previous, ...(mergedWeather ? { weather: mergedWeather } : {}) };
+    } else if (previous?.weather) {
+      const mergedWeather = mergeWeather(exhibition.weather, previous.weather);
+      if (mergedWeather) nextExhibition = { ...exhibition, weather: mergedWeather };
+    }
     const now = new Date();
-    this.save({ ...race, exhibition }, row.capture_next, row.result_next);
-    try { this.freezeResearch({ ...race, exhibition }, now); } catch { /* Existing research is optional. */ }
-    try { this.freezeShadowPredictions({ ...race, exhibition }, now); } catch { /* Existing shadow is optional. */ }
+    this.save({ ...race, exhibition: nextExhibition }, row.capture_next, row.result_next);
+    try { this.freezeResearch({ ...race, exhibition: nextExhibition }, now); } catch { /* Existing research is optional. */ }
+    try { this.freezeShadowPredictions({ ...race, exhibition: nextExhibition }, now); } catch { /* Existing shadow is optional. */ }
   };
 
   private async result(row: Row) {
@@ -557,12 +610,12 @@ export class BoatCollector {
         ...(kimarite ? { kimarite } : {}),
         ...(Object.keys(rp).length ? { researchPayouts: rp } : {}),
       };
-      const { status, payouts, special, refundBoats, courses, finishes, popularity } = result;
-      const current = JSON.stringify({ status, payouts, special, refundBoats, courses, finishes, popularity, kimarite: result.kimarite ?? null });
+      const { status, payouts, special, refundBoats, courses, finishes, popularity, weather } = result;
+      const current = JSON.stringify({ status, payouts, special, refundBoats, courses, finishes, popularity, kimarite: result.kimarite ?? null, weather: weather ?? null });
       const previous = race.result;
       const baseChanged = !previous || JSON.stringify({
         status: previous.status, payouts: previous.payouts, special: previous.special, refundBoats: previous.refundBoats,
-        courses: previous.courses, finishes: previous.finishes, popularity: previous.popularity, kimarite: previous.kimarite ?? null,
+        courses: previous.courses, finishes: previous.finishes, popularity: previous.popularity, kimarite: previous.kimarite ?? null, weather: previous.weather ?? null,
       }) !== current;
       // researchPayouts が新たに補完された場合も保存対象とする
       const rpChanged = JSON.stringify(previous?.researchPayouts ?? null) !== JSON.stringify(result.researchPayouts ?? null);
@@ -606,7 +659,7 @@ export class BoatCollector {
     let issue: string | null = null;
     try {
       this.collection.seed(sync.date, now);
-      await this.collection.collect(now, true, this.saveExhibition);
+      await this.collection.collect(now, true, this.saveExhibition, this.saveRacelist);
       if (sync.next <= now) {
         await this.program(now, sync);
         this.collection.seed(sync.date, Date.now());
@@ -619,7 +672,7 @@ export class BoatCollector {
         if (capture && (await this.status()).enabled) await this.freeze(capture, cycle);
       }
       if (this.collection.hasUrgentExhibition(Date.now())) {
-        await this.collection.collect(Date.now(), true, this.saveExhibition);
+        await this.collection.collect(Date.now(), true, this.saveExhibition, this.saveRacelist);
       }
       // Recheck after slow official requests. Defer retrospective network work
       // when a live batch still needs this deadline window.
@@ -636,7 +689,7 @@ export class BoatCollector {
         for (const { date } of previousDates) this.collection.seed(date, now);
         this.historicalSeedDate = sync.date;
       }
-      if (!urgent) await this.collection.collect(Date.now(), false, this.saveExhibition);
+      if (!urgent) await this.collection.collect(Date.now(), false, this.saveExhibition, this.saveRacelist);
       issue = sync.errors.length ? sync.errors.join(" / ") : null;
     } catch (err) {
       issue = message(err);
@@ -792,14 +845,67 @@ export class BoatCollector {
     };
   }
 
+  private enrichRecordsWithObservations(
+    records: BoatRecord[],
+    observations: readonly Observation[],
+    preCutoffWeatherOnly: boolean,
+  ): BoatRecord[] {
+    if (!records.length || !observations.length) return records;
+    const racelistByRace = new Map<string, Extract<Observation, { kind: "racelist" }>>();
+    const beforeinfoByRace = new Map<string, Extract<Observation, { kind: "beforeinfo" }>>();
+    for (const obs of observations) {
+      if (obs.kind === "racelist" && obs.entries.length) {
+        const prev = racelistByRace.get(obs.raceId);
+        if (!prev || (prev.phase !== "pre-cutoff" && obs.phase === "pre-cutoff")) {
+          racelistByRace.set(obs.raceId, obs);
+        }
+      } else if (obs.kind === "beforeinfo") {
+        if (preCutoffWeatherOnly && obs.phase !== "pre-cutoff") continue;
+        const prev = beforeinfoByRace.get(obs.raceId);
+        if (!prev || (prev.phase !== "pre-cutoff" && obs.phase === "pre-cutoff")) {
+          beforeinfoByRace.set(obs.raceId, obs);
+        }
+      }
+    }
+    return records.map((record) => {
+      const rl = racelistByRace.get(record.id);
+      let next = rl ? this.applyRacelistStats(record, rl.entries).race : record;
+      const bi = beforeinfoByRace.get(record.id);
+      if (bi) {
+        if (next.exhibition) {
+          const mergedWeather = mergeWeather(next.exhibition.weather, bi.weather);
+          if (mergedWeather && JSON.stringify(next.exhibition.weather ?? null) !== JSON.stringify(mergedWeather)) {
+            next = { ...next, exhibition: { ...next.exhibition, weather: mergedWeather } };
+          }
+        } else if (bi.entries.length || Object.keys(bi.times).length || hasWeatherData(bi.weather)) {
+          next = {
+            ...next,
+            exhibition: {
+              evidence: bi.evidence,
+              entries: bi.entries,
+              times: bi.times,
+              ...(bi.tilts ? { tilts: bi.tilts } : {}),
+              ...(bi.weights ? { weights: bi.weights } : {}),
+              ...(bi.adjustedWeights ? { adjustedWeights: bi.adjustedWeights } : {}),
+              ...(hasWeatherData(bi.weather) ? { weather: bi.weather } : {}),
+            },
+          };
+        }
+      }
+      return next;
+    });
+  }
+
   private researchDay(date: string): ResearchDay {
-    const records = Array.from(this.sql.exec<{ body: string }>(
+    const rawRecords = Array.from(this.sql.exec<{ body: string }>(
       "SELECT body FROM boat_races WHERE date = ? ORDER BY cutoff, id", date,
     ), row => JSON.parse(row.body) as BoatRecord);
     const shadowPredictions = Array.from(this.sql.exec<{ body: string }>(
       "SELECT body FROM boat_shadow_predictions WHERE date = ? ORDER BY race_id", date,
     ), row => JSON.parse(row.body) as ShadowPredictionRecord);
-    const observations = this.collection.observations(date).flatMap(row => {
+    const rawObs = this.collection.observations(date);
+    const records = this.enrichRecordsWithObservations(rawRecords, rawObs, true);
+    const observations = rawObs.flatMap(row => {
       const obs = this.toResearchObservation(row);
       return obs ? [obs] : [];
     });
@@ -811,6 +917,7 @@ export class BoatCollector {
     const days = new Map<string, ResearchDay>(dates.map(date => [date, {
       date, records: [], shadowPredictions: [], observations: [], grades: {},
     }]));
+    const rawObsByDate = new Map<string, Observation[]>();
     for (const row of this.sql.exec<{ date: string; body: string }>(
       "SELECT date, body FROM boat_races WHERE date >= ? AND date <= ? ORDER BY date, cutoff, id", from, to,
     )) {
@@ -824,13 +931,20 @@ export class BoatCollector {
     for (const row of this.sql.exec<{ date: string; body: string }>(
       `SELECT r.date, o.body FROM boat_official_observations o
        JOIN boat_races r ON r.id = o.id
-       WHERE r.date >= ? AND r.date <= ? AND o.kind = 'beforeinfo' AND o.phase = 'pre-cutoff'
-       ORDER BY o.id, o.kind, o.phase`,
+       WHERE r.date >= ? AND r.date <= ? AND o.kind IN ('racelist', 'beforeinfo')
+       ORDER BY o.id, o.kind, CASE WHEN o.phase = 'pre-cutoff' THEN 0 ELSE 1 END, o.quality DESC`,
       from, to,
     )) {
-      const parsed = JSON.parse(row.body) as ReturnType<BoatOfficialCollection["observations"]>[number];
+      const parsed = JSON.parse(row.body) as Observation;
+      const list = rawObsByDate.get(row.date) ?? [];
+      list.push(parsed);
+      rawObsByDate.set(row.date, list);
       const obs = this.toResearchObservation(parsed);
       if (obs) days.get(row.date)?.observations.push(obs);
+    }
+    for (const [date, day] of days) {
+      const rawObs = rawObsByDate.get(date);
+      if (rawObs?.length) day.records = this.enrichRecordsWithObservations(day.records, rawObs, true);
     }
     return dates.map(date => days.get(date)!);
   }
@@ -1525,7 +1639,7 @@ export class BoatCollector {
       if (!DATE_PATTERN.test(date)) return json({ error: "開催日が不正です" }, 400);
       const rows = this.sql.exec<{ body: string }>("SELECT body FROM boat_races WHERE date = ? ORDER BY cutoff, id", date);
       if (path === "archive") {
-        const records = Array.from(rows, (row) => JSON.parse(row.body) as BoatRecord);
+        const rawRecords = Array.from(rows, (row) => JSON.parse(row.body) as BoatRecord);
         const revisions = this.sql.exec<{ id: string; body: string }>(`SELECT r.id, r.body
           FROM boat_result_revisions AS r JOIN boat_races AS d ON d.id = r.id
           WHERE d.date = ? ORDER BY r.id, r.fetched_at`, date);
@@ -1536,6 +1650,7 @@ export class BoatCollector {
         const shadowPredictions = this.sql.exec<{ body: string }>(
           "SELECT body FROM boat_shadow_predictions WHERE date = ? ORDER BY race_id", date);
         const officialObservations = this.collection.observations(date);
+        const records = this.enrichRecordsWithObservations(rawRecords, officialObservations, false);
         return json({ version: "boatrace-archive-v1", date, records, autoBets,
           research: Array.from(research, (r) => JSON.parse(r.body)),
           shadowPredictions: Array.from(shadowPredictions, (r) => JSON.parse(r.body)),

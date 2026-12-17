@@ -606,4 +606,54 @@ describe("boatrace practice API endpoints", () => {
     ]);
     expect(hitEval.missReasonTags).toEqual([]);
   });
+
+  it("falls back to record.entries stats and result.weather when racelist/beforeinfo weather are missing", () => {
+    const baseRecord: BoatRecord = {
+      id: "2026-12-08-14-9",
+      date: "2026-12-08",
+      venue: "14",
+      venueName: "鳴門",
+      number: 9,
+      cutoff: "2026-12-08T01:30:00Z",
+      program: { url: "https://example.com/program", fetchedAt: "2026-12-08T00:00:00Z" },
+      entries: [1, 2, 3, 4, 5, 6].map((boat) => ({
+        boat,
+        name: `選手${boat}`,
+        grade_original: boat <= 2 ? "A1" : "B1",
+        nationalWinRate: Number((7.0 - boat * 0.3).toFixed(2)),
+        localWinRate: Number((6.9 - boat * 0.3).toFixed(2)),
+        motor2Rate: 40.0 - boat * 2,
+      })),
+      exhibition: {
+        evidence: { url: "https://example.com/before", fetchedAt: "2026-12-08T01:00:00Z" },
+        entries: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, course: boat, st: ".14", flying: false })),
+        times: { 1: 6.7, 2: 6.72, 3: 6.75, 4: 6.78, 5: 6.8, 6: 6.85 },
+        weather: { weather: "晴", temperatureC: 18, windSpeedM: null, windDirection: null, waterTemperatureC: null, waveCm: null },
+      },
+      result: {
+        evidence: { url: "https://example.com/result", fetchedAt: "2026-12-08T02:00:00Z" },
+        status: "official",
+        payouts: { "1-2-3": 1000 },
+        refundBoats: [],
+        courses: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, course: boat, st: ".14", flying: false })),
+        finishes: [1, 2, 3, 4, 5, 6].map((boat, idx) => ({ boat, position: String(idx + 1) })),
+        weather: { weather: "曇り", temperatureC: 19, windSpeedM: 3, windDirection: 4, waterTemperatureC: 16, waveCm: 2 },
+      },
+    };
+
+    const pre = buildPracticePreRaceInfo(baseRecord);
+    expect(pre.entries[0]).toMatchObject({
+      nationalWinRate: 6.7,
+      localWinRate: 6.6,
+      motor2Rate: 38,
+    });
+    expect(pre.exhibition.weather).toMatchObject({
+      weather: "晴",
+      windSpeedM: 3,
+      waveCm: 2,
+    });
+    expect(pre.dataCompleteness.hasRacelist).toBe(true);
+    expect(pre.dataCompleteness.hasWeather).toBe(true);
+    expect(pre.dataCompleteness.missingFields).toEqual([]);
+  });
 });
