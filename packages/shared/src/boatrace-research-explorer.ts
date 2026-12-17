@@ -127,7 +127,7 @@ export function researchRaces(days: ResearchDay[]) {
       const forecast = forecasts.get(race.id);
       const frozen = forecast && before(forecast.frozenAt, Math.min(cutoff, Date.parse(forecast.cutoff))) ? forecast : undefined;
       const preExWeather = before(race.exhibition?.evidence?.fetchedAt, cutoff) ? race.exhibition?.weather : undefined;
-      const weather = mergeWeather(latestWeather.get(race.id)?.weather, preExWeather, race.result?.weather);
+      const weather = mergeWeather(latestWeather.get(race.id)?.weather, preExWeather);
       const preExhibition = before(race.exhibition?.evidence?.fetchedAt, cutoff) ? race.exhibition : undefined;
       const obsExhibition = latestExhibition.get(race.id);
       const preFreeze = before(race.freeze?.evidence?.exhibition?.fetchedAt, cutoff) ? race.freeze : undefined;

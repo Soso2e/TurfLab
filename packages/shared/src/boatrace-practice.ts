@@ -366,17 +366,17 @@ export function buildPracticePreRaceInfo(
   if (before && before.phase === "pre-cutoff") {
     source = "beforeinfo-pre-cutoff";
     fetchedAt = before.fetchedAt;
-    weather = mergeWeather(before.weather, recEx?.weather, record.result?.weather) ?? null;
+    weather = mergeWeather(before.weather, recEx?.weather) ?? null;
     fillFromBeforeInfo(exhibitionEntries, before);
   } else if (recEx && recEx.entries.length > 0) {
     source = "record-exhibition";
     fetchedAt = recEx.evidence?.fetchedAt ?? null;
-    weather = mergeWeather(recEx.weather, before?.weather, record.result?.weather) ?? null;
+    weather = mergeWeather(recEx.weather, before?.weather) ?? null;
     fillFromBoatExhibition(exhibitionEntries, recEx);
   } else if (freeze && freeze.entries.length > 0) {
     source = "freeze";
     fetchedAt = freeze.evidence.exhibition?.fetchedAt ?? null;
-    weather = mergeWeather(before?.weather, recEx?.weather, record.result?.weather) ?? null;
+    weather = mergeWeather(before?.weather, recEx?.weather) ?? null;
     for (const item of exhibitionEntries) {
       const fEntry = freeze.entries.find((e) => e.boat === item.boat);
       if (!fEntry) continue;
@@ -389,10 +389,10 @@ export function buildPracticePreRaceInfo(
   } else if (before) {
     source = "beforeinfo-post-cutoff";
     fetchedAt = before.fetchedAt;
-    weather = mergeWeather(before.weather, recEx?.weather, record.result?.weather) ?? null;
+    weather = mergeWeather(before.weather, recEx?.weather) ?? null;
     fillFromBeforeInfo(exhibitionEntries, before);
   } else {
-    weather = mergeWeather(recEx?.weather, record.result?.weather) ?? null;
+    weather = mergeWeather(recEx?.weather) ?? null;
   }
 
   const missingFields: string[] = [];

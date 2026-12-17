@@ -992,8 +992,9 @@ describe("研究スタジオ拡張（新規集計軸・前半後半・買い方�
       const studioRes = await collector.route(new Request(`http://localhost/api/boatrace/research-day?date=${date}&view=studio`));
       expect(studioRes.status).toBe(200);
       const studioBody = await studioRes.json() as { races: { groups: { weather: string; wind: string; wave: string }; metrics: { wind: number | null; wave: number | null } }[] };
-      expect(studioBody.races[0].groups).toMatchObject({ weather: "晴", wind: "0〜1m", wave: "0〜1cm" });
-      expect(studioBody.races[0].metrics).toMatchObject({ wind: 0, wave: 0 });
+      // researchRaces の締切前気象には result.weather をリークさせない
+      expect(studioBody.races[0].groups).toMatchObject({ weather: "未取得", wind: "未取得", wave: "未取得" });
+      expect(studioBody.races[0].metrics).toMatchObject({ wind: null, wave: null });
     } finally {
       database.close();
     }

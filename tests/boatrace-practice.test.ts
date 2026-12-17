@@ -607,7 +607,7 @@ describe("boatrace practice API endpoints", () => {
     expect(hitEval.missReasonTags).toEqual([]);
   });
 
-  it("falls back to record.entries stats and result.weather when racelist/beforeinfo weather are missing", () => {
+  it("falls back to record.entries stats without leaking result.weather across all pre-race paths", () => {
     const baseRecord: BoatRecord = {
       id: "2026-12-08-14-9",
       date: "2026-12-08",
@@ -647,13 +647,94 @@ describe("boatrace practice API endpoints", () => {
       localWinRate: 6.6,
       motor2Rate: 38,
     });
+    expect(pre.exhibition.source).toBe("record-exhibition");
     expect(pre.exhibition.weather).toMatchObject({
       weather: "晴",
-      windSpeedM: 3,
-      waveCm: 2,
+      windSpeedM: null,
+      waveCm: null,
     });
     expect(pre.dataCompleteness.hasRacelist).toBe(true);
-    expect(pre.dataCompleteness.hasWeather).toBe(true);
-    expect(pre.dataCompleteness.missingFields).toEqual([]);
+    expect(pre.dataCompleteness.hasWeather).toBe(false);
+    expect(pre.dataCompleteness.missingFields).toEqual(["weather"]);
+
+    // beforeinfo-pre-cutoff path
+    const preCutoff = buildPracticePreRaceInfo(baseRecord, {
+      beforeinfo: {
+        phase: "pre-cutoff",
+        fetchedAt: "2026-12-08T01:10:00Z",
+        entries: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, course: boat, st: ".13", flying: false })),
+        times: { 1: 6.71, 2: 6.73, 3: 6.75, 4: 6.78, 5: 6.8, 6: 6.85 },
+        weather: { weather: null, temperatureC: null, windSpeedM: null, windDirection: null, waterTemperatureC: null, waveCm: null },
+      },
+    });
+    expect(preCutoff.exhibition.source).toBe("beforeinfo-pre-cutoff");
+    expect(preCutoff.exhibition.weather).toMatchObject({ weather: "晴", windSpeedM: null, waveCm: null });
+    expect(preCutoff.dataCompleteness.hasWeather).toBe(false);
+    expect(preCutoff.dataCompleteness.missingFields).toEqual(["weather"]);
+
+    // freeze path
+    const freezeRecord: BoatRecord = {
+      ...baseRecord,
+      exhibition: undefined,
+      freeze: {
+        version: "trifecta-two-v1",
+        cutoff: "2026-12-08T01:30:00Z",
+        frozenAt: "2026-12-08T01:25:00Z",
+        program: baseRecord.program,
+        stakePerTicket: 100,
+        evidence: {
+          exacta: { url: "https://example.com/exacta", fetchedAt: "2026-12-08T01:20:00Z" },
+          trifecta: { url: "https://example.com/trifecta", fetchedAt: "2026-12-08T01:20:00Z" },
+          exhibition: { url: "https://example.com/before", fetchedAt: "2026-12-08T01:15:00Z" },
+        },
+        updatedAt: { exacta: "2026-12-08T01:20:00Z", trifecta: "2026-12-08T01:20:00Z" },
+        exacta: [{ combination: "1-2", odds: 3.1 }],
+        plans: {
+          adjusted: { second: 2, candidates: [], tickets: [{ combination: "1-2-3", odds: 5.6 }] },
+          control: { second: 2, candidates: [], tickets: [{ combination: "1-2-3", odds: 5.6 }] },
+        },
+        entries: [1, 2, 3, 4, 5, 6].map((boat) => ({
+          boat,
+          name: `選手${boat}`,
+          grade_original: "A1",
+          grade_adjusted: "A1",
+          exhibitionCourse: boat,
+          exhibitionST: ".14",
+          exhibitionF: false,
+          exhibitionSeconds: 6.7 + boat * 0.02,
+          exhibitionTilt: -0.5,
+        })),
+      },
+    };
+    const freezePre = buildPracticePreRaceInfo(freezeRecord);
+    expect(freezePre.exhibition.source).toBe("freeze");
+    expect(freezePre.exhibition.weather).toBeNull();
+    expect(freezePre.dataCompleteness.hasWeather).toBe(false);
+    expect(freezePre.dataCompleteness.missingFields).toEqual(["weather"]);
+
+    // beforeinfo-post-cutoff path
+    const postCutoff = buildPracticePreRaceInfo(
+      { ...baseRecord, exhibition: undefined },
+      {
+        beforeinfo: {
+          phase: "post-cutoff",
+          fetchedAt: "2026-12-08T01:35:00Z",
+          entries: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, course: boat, st: ".13", flying: false })),
+          times: { 1: 6.71, 2: 6.73, 3: 6.75, 4: 6.78, 5: 6.8, 6: 6.85 },
+          weather: undefined,
+        },
+      },
+    );
+    expect(postCutoff.exhibition.source).toBe("beforeinfo-post-cutoff");
+    expect(postCutoff.exhibition.weather).toBeNull();
+    expect(postCutoff.dataCompleteness.hasWeather).toBe(false);
+    expect(postCutoff.dataCompleteness.missingFields).toEqual(["weather"]);
+
+    // none path
+    const nonePre = buildPracticePreRaceInfo({ ...baseRecord, exhibition: undefined });
+    expect(nonePre.exhibition.source).toBe("none");
+    expect(nonePre.exhibition.weather).toBeNull();
+    expect(nonePre.dataCompleteness.hasWeather).toBe(false);
+    expect(nonePre.dataCompleteness.missingFields).toEqual(["exhibition", "weather"]);
   });
 });
