@@ -5,7 +5,7 @@ import {
   BOATS, freezeBoatRace, settleBoatRace, summarizeBoatRaces, type BoatCapture, type BoatRecord, type Grade,
 } from "../packages/shared/src/boatrace";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
-import { officialUrl, parseBeforeInfoDetails, parseMeetingGrades, parseOdds, parseRacelist, parseResult } from "../workers/api/src/boatrace-official";
+import { officialUrl, parseAllResultPayouts, parseBeforeInfoDetails, parseMeetingGrades, parseOdds, parseRacelist, parseResult, parseTrifectaFull } from "../workers/api/src/boatrace-official";
 import { compareResearch, evaluateResearch, parseResearchRequest, RESEARCH_VERSION, researchRaces, type ResearchDay } from "../packages/shared/src/boatrace-research-explorer";
 
 const date = "2026-11-23";
@@ -214,6 +214,166 @@ it("公式の段組を解釈し、締切時オッズを明示する", () => {
   const closed = parseOdds({ html: oddsHtml("odds3t", "closed"), evidence: evidence(officialUrl("odds3t", date, "12", 1)) }, "trifecta");
   expect(closed).toMatchObject({ phase: "closed", updatedAt: null, prices: trifecta });
   expect(Object.keys(closed.prices)).toHaveLength(20);
+});
+
+/**
+ * 6列構造の3連単オッズHTMLフィクスチャを生成する。
+ * 各行は全6列を含み、2着艇が変わる行（rowspan=4付き）と継続行（rowspan無し）が交互に現れる。
+ * オッズ値は abc → a*100+b*10+c で確認しやすいダミー値を使用する。
+ */
+function trifectaFullHtml(): string {
+  const price = (a: number, b: number, c: number) => td(a * 100 + b * 10 + c, 'class="oddsPoint"');
+  const colHeaders = BOATS.map((b) => `<th>${b}</th>`).join("");
+  // 各1着艇ごとに20行のセルリスト（rowspan行: 3セル、継続行: 2セル）を事前生成する
+  const colCells: string[][] = BOATS.map((first) => {
+    const cells: string[] = [];
+    for (const second of BOATS.filter((s) => s !== first)) {
+      for (const [ti, third] of BOATS.filter((t) => t !== first && t !== second).entries()) {
+        // 2着艇が変わる最初の3着艇行はrowspan=4セルを追加
+        if (ti === 0) cells.push(td(second, 'rowspan="4"') + td(third) + price(first, second, third));
+        else cells.push(td(third) + price(first, second, third));
+      }
+    }
+    return cells; // 20エントリ: (5秒×4三着)
+  });
+  // 全列のセル数は同じなので行ごとに横結合する
+  const rowCount = colCells[0].length; // 20
+  const tableRows = Array.from({ length: rowCount }, (_, i) =>
+    `<tr>${colCells.map((col) => col[i]).join("")}</tr>`,
+  );
+  return `<p class="tab4_refreshText">オッズ更新時間 15:24</p>
+    <table><tr><td>締切予定時刻</td><td>15:27</td></tr></table>
+    <table><thead><tr>${colHeaders}</tr></thead><tbody>${tableRows.join("")}</tbody></table>`;
+}
+
+it("全6列の3連単テーブルから120通りをすべて取得できる", () => {
+  const page = { html: trifectaFullHtml(), evidence: evidence(officialUrl("odds3t", date, "12", 1)) };
+  const prices = parseTrifectaFull(page);
+  const keys = Object.keys(prices);
+  // 120 = 6×5×4
+  expect(keys).toHaveLength(120);
+  // 1着が1の組は20通り
+  expect(keys.filter((k) => k.startsWith("1-"))).toHaveLength(20);
+  // 1着が6の組も20通り
+  expect(keys.filter((k) => k.startsWith("6-"))).toHaveLength(20);
+  // 重複艇なし
+  expect(keys.every((k) => new Set(k.split("-")).size === 3)).toBe(true);
+  // 1着/2着/3着が異なる組番のオッズが正しい（例: 1-2-3 → 100+20+3=123）
+  expect(prices["1-2-3"]).toBe(123);
+  expect(prices["6-5-4"]).toBe(654);
+  // 1列だけの従来パーサと同じ値を持つ
+  const legacy = parseOdds(page, "trifecta");
+  for (const [key, val] of Object.entries(legacy.prices)) {
+    expect(prices[key]).toBe(val);
+  }
+});
+
+it("parseTrifectaFull は thead 2行目があっても120通りを取得し、欠場艇の組番はキー不在にする", () => {
+  const baseHtml = trifectaFullHtml();
+  const withSecondHeaderRow = baseHtml.replace(
+    "</tr></thead>",
+    "</tr><tr><th>選手1</th><th>選手2</th><th>選手3</th><th>選手4</th><th>選手5</th><th>選手6</th></tr></thead>",
+  ).replace('<td class="oddsPoint">654</td>', '<td class="oddsPoint">欠場</td>');
+  const page = { html: withSecondHeaderRow, evidence: evidence(officialUrl("odds3t", date, "12", 1)) };
+  const prices = parseTrifectaFull(page);
+  expect(Object.keys(prices)).toHaveLength(119);
+  expect(prices["6-5-4"]).toBeUndefined();
+  expect(prices["1-2-3"]).toBe(123);
+});
+
+it("parseAllResultPayouts は 3連複・2連単の払戻を抽出し、不成立や不正組番を除外する", () => {
+  const html = `<table>
+    <thead><tr><th>勝式</th><th>組番</th><th>払戻金</th><th>人気</th></tr></thead>
+    <tbody><tr><td>3連単</td><td>1-2-3</td><td class="is-payout1">¥1,200</td><td>1</td></tr></tbody>
+    <tbody><tr><td>3連複</td><td>3=1=2</td><td class="is-payout1">¥450</td><td>2</td></tr></tbody>
+    <tbody><tr><td>2連単</td><td>1-2</td><td class="is-payout1">¥320</td><td>1</td></tr></tbody>
+    <tbody><tr><td>2連複</td><td>不成立</td><td class="is-payout1">¥100</td><td></td></tr></tbody>
+  </table>`;
+  const parsed = parseAllResultPayouts({ html, evidence: evidence(resultUrl) });
+  expect(parsed.payouts.trio).toEqual({ "1-2-3": 450 });
+  expect(parsed.payouts.exacta).toEqual({ "1-2": 320 });
+  expect(parsed.payouts.quinella).toBeUndefined();
+});
+
+it("BoatCollector は freeze 時に trifectaFull を保存し、result 時に 3連複・2連単の払戻も保存する", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const database = new DatabaseSync(":memory:");
+  const kv = new Map<string, unknown>();
+  const state = { storage: {
+    sql: { exec: (sql: string, ...bind: (string | number)[]) => {
+      const statement = database.prepare(sql);
+      const read = sql.trimStart().startsWith("SELECT");
+      if (!read) statement.run(...bind);
+      const rows = read ? statement.all(...bind) : [];
+      return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
+    } },
+    transactionSync: (fn: () => void) => {
+      database.exec("BEGIN");
+      try {
+        fn();
+        database.exec("COMMIT");
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    get: async (key: string) => structuredClone(kv.get(key)),
+    put: async (key: string | Record<string, unknown>, value?: unknown) => {
+      for (const [k, v] of Object.entries(typeof key === "string" ? { [key]: value } : key)) kv.set(k, structuredClone(v));
+    },
+    setAlarm: async () => {},
+    deleteAlarm: async () => {},
+  } } as unknown as DurableObjectState;
+  const path = `/owpc/pc/race/racelist?hd=20261123&jcd=12&rno=1`;
+  const programRow = `<tr>${td(`<a href="${path}">1R</a>`)}${td("15:27")}${td("発売前")}${
+    race.entries.map((entry) => td(`<a>${entry.name}</a><div class="is-fs12">${entry.grade_original}</div>`)).join("")
+  }</tr>`;
+  const racelist = `<div class="table1"><table>${race.entries.map((entry) => `
+    <tbody><tr>${td(entry.boat.toString())}${td("")}
+    ${td(`<div>123${entry.boat} / ${entry.grade_original}</div><a>${entry.name}</a>`)}
+    ${td("F0 L0 .16")}${td("7.50<br>40.00<br>50.00")}${td("0.00<br><br>0.00")}
+    ${td("62<br>40.00<br>50.00")}${td("30<br>40.00<br>50.00")}</tr></tbody>`).join("")}</table></div>`;
+  const resultHtml = payouts(["1-2-3/1,200"], [[1, 1], [2, 2], [3, 3], [4, 4]]).replace(
+    "</tbody></table>\n  <table><thead><tr><th>返還",
+    `</tbody>
+      <tbody><tr><td>2連単</td><td>1-2</td><td class="is-payout1">&yen;380</td></tr></tbody>
+      <tbody><tr><td>3連複</td><td>1=2=3</td><td class="is-payout1">&yen;260</td></tr></tbody>
+      </table>\n  <table><thead><tr><th>返還`,
+  );
+  const contents: Record<string, () => string> = {
+    index: () => `<table><tbody><tr><td><img src="/text_place1_12.png" alt="住之江"></td>
+      <td><a href="/owpc/pc/race/raceindex?hd=20261123&jcd=12">開催</a></td></tr></tbody></table>`,
+    raceindex: () => `<table><tbody>${programRow}</tbody></table>`,
+    racelist: () => racelist,
+    odds2tf: () => oddsHtml("odds2tf"),
+    odds3t: () => trifectaFullHtml(),
+    beforeinfo: () => `<div class="table1_boatImage1"><span class="table1_boatImage1Number">2</span>
+      <span class="table1_boatImage1Time">F.03</span></div>`,
+    raceresult: () => resultHtml,
+  };
+  const source = { page: vi.fn(async (url: string) => {
+    const page = new URL(url).pathname.split("/").at(-1)!;
+    return { html: contents[page](), evidence: evidence(url, new Date().toISOString()) };
+  }) };
+  const request = (p: string, method = "GET") => new Request("https://example.test/api/boatrace/" + p, { method });
+  try {
+    vi.setSystemTime(new Date(`${date}T15:20:00+09:00`));
+    const collector = new BoatCollector(state, source);
+    await collector.route(request("collect", "POST"));
+    await collector.alarm();
+    vi.setSystemTime(freezeTime);
+    await collector.alarm();
+    const frozen = (await (await collector.route(request(`races/${race.id}`))).json() as { race: BoatRecord }).race;
+    expect(Object.keys(frozen.freeze?.trifectaFull ?? {})).toHaveLength(120);
+    expect(frozen.freeze?.trifectaFull?.["6-5-4"]).toBe(654);
+
+    vi.setSystemTime(new Date(`${date}T16:00:00+09:00`));
+    await collector.alarm();
+    const settled = (await (await collector.route(request(`races/${race.id}`))).json() as { race: BoatRecord }).race;
+    expect(settled.result?.researchPayouts).toEqual({ exacta: { "1-2": 380 }, trio: { "1-2-3": 260 } });
+  } finally {
+    database.close();
+  }
 });
 
 afterEach(() => vi.useRealTimers());
