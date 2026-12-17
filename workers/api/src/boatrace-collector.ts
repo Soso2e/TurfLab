@@ -28,8 +28,8 @@ import {
 } from "../../../packages/shared/src/boatrace-practice";
 import { extractBuilderDay } from "../../../packages/shared/src/boatrace-model-builder";
 import {
-  BoatOfficialSource, japanDate, officialUrl, parseAllResultPayouts, parseBeforeInfoDetails, parseKimarite, parseOdds,
-  parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseVenues, type RacelistEntry,
+  BoatOfficialSource, japanDate, officialUrl, parseAllResultPayouts, parseBeforeInfoDetails, parseOdds,
+  parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseTrifectaFull, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
 import {
   BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, toBoatExhibition, type Observation,
@@ -497,21 +497,24 @@ export class BoatCollector {
       const now = new Date();
       if (!exhibition.entries.length && now.getTime() < row.cutoff - 50_000)
         throw new BoatDataMissing("スタート展示の掲載待ち");
+      const trifectaFull = parseTrifectaFull(trifecta.value);
       const freeze = freezeBoatRace(race, {
         exacta: parseOdds(exacta.value, "exacta"),
         trifecta: parseOdds(trifecta.value, "trifecta"),
         exhibition,
       }, now);
+      const freezeWithFull = Object.keys(trifectaFull).length > 0
+        ? { ...freeze, trifectaFull } : freeze;
       if (cycleStart(now.getTime()) !== cycle || !(await this.status()).enabled) return;
       delete race.issue;
       this.state.storage.transactionSync(() => {
         if (this.purchasesPaused() || Date.now() >= Date.parse(freeze.cutoff) || this.boughtIn(cycle) ||
           this.bankroll().balance < BET_COST || this.row(row.id)?.body !== row.body) return;
         this.sql.exec("INSERT INTO boat_auto_bets (race_id, hour, stake) VALUES (?, ?, ?)", race.id, cycle, BET_COST);
-        this.save({ ...race, freeze }, 0, cycle + CYCLE);
+        this.save({ ...race, freeze: freezeWithFull }, 0, cycle + CYCLE);
       });
-      try { this.freezeResearch({ ...race, freeze }, now); } catch { /* 研究凍結の失敗で収集を止めない */ }
-      try { this.freezeShadowPredictions({ ...race, freeze }, now); } catch { /* 予測凍結の失敗で収集を止めない */ }
+      try { this.freezeResearch({ ...race, freeze: freezeWithFull }, now); } catch { /* 研究凍結の失敗で収集を止めない */ }
+      try { this.freezeShadowPredictions({ ...race, freeze: freezeWithFull }, now); } catch { /* 予測凍結の失敗で収集を止めない */ }
     } catch (err) {
       if (this.row(row.id)?.body !== row.body) return;
       this.save({ ...race, issue: message(err) }, Date.now() + 18_000, row.result_next);
@@ -545,15 +548,25 @@ export class BoatCollector {
       }
       const parsedResult = parseResult(resultPage.value);
       if (!parsedResult) throw new BoatDataMissing("公式3連単払戻・返還情報の確定待ち");
-      const kimarite = parseKimarite(resultPage.value);
-      const result = kimarite ? { ...parsedResult, kimarite } : parsedResult;
+      // parseAllResultPayouts で trio/exacta 払戻を補完する（parseResult が厳格検証で落とした場合の代替）
+      const allPayouts = parseAllResultPayouts(resultPage.value);
+      const rp = this.mergeResearchPayouts(parsedResult.researchPayouts, allPayouts.payouts);
+      const kimarite = allPayouts.kimarite;
+      const result = {
+        ...parsedResult,
+        ...(kimarite ? { kimarite } : {}),
+        ...(Object.keys(rp).length ? { researchPayouts: rp } : {}),
+      };
       const { status, payouts, special, refundBoats, courses, finishes, popularity } = result;
       const current = JSON.stringify({ status, payouts, special, refundBoats, courses, finishes, popularity, kimarite: result.kimarite ?? null });
       const previous = race.result;
-      const changed = !previous || JSON.stringify({
+      const baseChanged = !previous || JSON.stringify({
         status: previous.status, payouts: previous.payouts, special: previous.special, refundBoats: previous.refundBoats,
         courses: previous.courses, finishes: previous.finishes, popularity: previous.popularity, kimarite: previous.kimarite ?? null,
       }) !== current;
+      // researchPayouts が新たに補完された場合も保存対象とする
+      const rpChanged = JSON.stringify(previous?.researchPayouts ?? null) !== JSON.stringify(result.researchPayouts ?? null);
+      const changed = baseChanged || rpChanged;
       if (changed) race.result = result;
       delete race.issue;
       // Recheck on the next cycle after first publication, and once after the race day.
@@ -888,6 +901,16 @@ export class BoatCollector {
     await this.loadResearchGradesBatch([day]);
   }
 
+  private mergeResearchPayouts(
+    base: BoatResult["researchPayouts"],
+    fallback: ReturnType<typeof parseAllResultPayouts>["payouts"],
+  ): NonNullable<BoatResult["researchPayouts"]> {
+    const merged: NonNullable<BoatResult["researchPayouts"]> = { ...base };
+    if (!merged.exacta && fallback.exacta) merged.exacta = fallback.exacta;
+    if (!merged.trio && fallback.trio) merged.trio = fallback.trio;
+    return merged;
+  }
+
   private async verifyResearchPayout(race: BoatRecord | null): Promise<
     { status: 200; payouts: NonNullable<BoatResult["researchPayouts"]>; evidence: BoatResult["evidence"] } |
     { status: 404 | 409 | 502; error: string }
@@ -896,7 +919,8 @@ export class BoatCollector {
       return { status: 404, error: "対象の通常結果が保存されていません" };
     }
     try {
-      const current = parseResult(await this.source.page(officialUrl("raceresult", race.date, race.venue, race.number)));
+      const page = await this.source.page(officialUrl("raceresult", race.date, race.venue, race.number));
+      const current = parseResult(page);
       const saved = race.result;
       const entries = (payouts: Record<string, number>) => JSON.stringify(Object.entries(payouts).sort());
       if (!current || current.status !== "official" || current.special ||
@@ -904,7 +928,8 @@ export class BoatCollector {
         [...current.refundBoats].sort().join(",") !== [...saved.refundBoats].sort().join(",")) {
         return { status: 409, error: "公式結果が保存済み結果と一致しません" };
       }
-      return { status: 200, payouts: current.researchPayouts ?? {}, evidence: current.evidence };
+      const payouts = this.mergeResearchPayouts(current.researchPayouts, parseAllResultPayouts(page).payouts);
+      return { status: 200, payouts, evidence: current.evidence };
     } catch {
       return { status: 502, error: "公式払戻を取得できません。時間をおいて再試行してください" };
     }

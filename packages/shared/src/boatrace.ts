@@ -91,6 +91,8 @@ export interface BoatFreeze {
   updatedAt: { exacta: string; trifecta: string };
   exacta: Ticket[];
   plans: Record<Lane, BoatPlan>;
+  /** 締切前オッズ全120通り。取得できない買い目はキー不在（欠損）。 */
+  trifectaFull?: Partial<Record<string, number>>;
 }
 
 export interface BoatResult {

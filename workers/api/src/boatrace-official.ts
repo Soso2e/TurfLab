@@ -155,6 +155,55 @@ export function parseOdds(page: Page, kind: "exacta" | "trifecta"): BoatOdds {
   return { phase, cutoff, updatedAt, evidence: page.evidence, prices };
 }
 
+/**
+ * 3連単全120通りのオッズを取得する。公式テーブルは1着艇ごとに6列並ぶ構造。
+ * 取得できない買い目（欠場・艇番重複など）はキー不在。欠損はキー不在として扱う。
+ */
+export function parseTrifectaFull(page: Page): Partial<Record<string, number>> {
+  const $ = load(page.html);
+  const prices: Partial<Record<string, number>> = {};
+  const table = $("table").filter((_, el) => $(el).find("td.oddsPoint").length > 0).first();
+  if (!table.length) return prices;
+
+  // 1行目のヘッダーから1着艇番号（"1"〜"6"）を読み取る（2行目に選手名等があっても影響を受けない）
+  const headers = table.find("thead tr").first().find("th").toArray().map((el) => Number(text($(el).text())));
+  const colCount = headers.length;
+  if (colCount < 1 || colCount > 6 || headers[0] !== 1 || headers.some((b) => !isBoat(b))) return prices;
+
+  // 各列の「現在の2着艇」を追跡
+  const seconds = new Array<number>(colCount).fill(0);
+
+  table.find("tbody tr").each((_, row) => {
+    const cells = $(row).children("td");
+    const len = cells.length;
+    // 新しい2着艇の行: 3セル × colCount、継続行: 2セル × colCount
+    const step = len === 3 * colCount ? 3 : len === 2 * colCount ? 2 : 0;
+    if (!step) return;
+
+    for (let col = 0; col < colCount; col++) {
+      const base = col * step;
+      if (step === 3) {
+        const secondCell = cells.eq(base);
+        if (secondCell.attr("rowspan") === "4") {
+          seconds[col] = Number(text(secondCell.text()));
+        }
+      }
+      const offset = step === 3 ? 1 : 0;
+      const first = headers[col];
+      const second = seconds[col];
+      const third = Number(text(cells.eq(base + offset).text()));
+      const priceCell = cells.eq(base + offset + 1);
+      const raw = text(priceCell.text());
+      if (!priceCell.hasClass("oddsPoint") || !/^\d+(?:,\d{3})*(?:\.\d+)?$/.test(raw)) continue;
+      if (!isBoat(first) || !isBoat(second) || !isBoat(third)) continue;
+      if (first === second || first === third || second === third) continue;
+      prices[`${first}-${second}-${third}`] = Number(raw.replaceAll(",", ""));
+    }
+  });
+
+  return prices;
+}
+
 export function parseExhibition(page: Page): Exhibition[] {
   const $ = load(page.html);
   const entries: Exhibition[] = [];
@@ -467,17 +516,17 @@ export function parseAllResultPayouts(page: Page): {
   const $ = load(page.html);
   const exactHeading = (label: string) => $("th").filter((_, el) => text($(el).text()) === label).first();
   const resultTable = exactHeading("勝式").closest("table");
-  const mapping: ReadonlyArray<readonly [AllTicketKind, string, boolean]> = [
-    ["trifecta", "3連単", false],
-    ["trio", "3連複", true],
-    ["exacta", "2連単", false],
-    ["quinella", "2連複", true],
-    ["wide", "拡連複", true],
-    ["win", "単勝", false],
-    ["place", "複勝", false],
+  const mapping: ReadonlyArray<readonly [AllTicketKind, string, boolean, number]> = [
+    ["trifecta", "3連単", false, 3],
+    ["trio", "3連複", true, 3],
+    ["exacta", "2連単", false, 2],
+    ["quinella", "2連複", true, 2],
+    ["wide", "拡連複", true, 2],
+    ["win", "単勝", false, 1],
+    ["place", "複勝", false, 1],
   ];
   const payouts: Partial<Record<AllTicketKind, Record<string, number>>> = {};
-  for (const [kind, label, unordered] of mapping) {
+  for (const [kind, label, unordered, boatCount] of mapping) {
     const group = resultTable.find("tbody").filter((_, item) =>
       text($(item).find("tr").first().children("td").first().text()) === label).first();
     if (!group.length) continue;
@@ -489,7 +538,7 @@ export function parseAllResultPayouts(page: Page): {
       const amount = /^¥(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(yen) ? Number(yen.slice(1).replaceAll(",", "")) : NaN;
       if (!Number.isSafeInteger(amount) || amount <= 0) continue;
       const boats = rawKey.split(/[-=]/).filter(Boolean);
-      if (!boats.length || boats.some((b) => !/^[1-6]$/.test(b))) continue;
+      if (boats.length !== boatCount || new Set(boats).size !== boatCount || boats.some((b) => !/^[1-6]$/.test(b))) continue;
       if (unordered) boats.sort((a, b) => Number(a) - Number(b));
       lines[boats.join("-")] = amount;
     }
