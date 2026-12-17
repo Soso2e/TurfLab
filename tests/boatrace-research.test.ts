@@ -11,7 +11,7 @@ import {
   summarizeB11,
   type B11ResearchItem,
 } from "../packages/shared/src/boatrace-b11";
-import { extractBoatFeatures, normalizeBoatRace } from "../packages/shared/src/boatrace-research";
+import { extractBoatFeatures, mergeBoatArchives, normalizeBoatRace } from "../packages/shared/src/boatrace-research";
 import { runResearchPipeline } from "../scripts/boatrace-research-cli";
 
 const date = "2026-11-25";
@@ -179,6 +179,43 @@ describe("進入順ゲートと時点管理", () => {
     const feat = extractBoatFeatures(race);
     expect(feat.adjustedGradeFeatures).toBeNull();
     expect(feat.gradeFeatures.sigma).not.toBeNull();
+  });
+
+  it("mergeBoatArchivesがofficialObservationsから勝率・モーター2連率を投入しnormalizeBoatRaceへ引き継ぐ", () => {
+    const race = makeRace("r-enriched", ["A1", "A2", "B1", "B1", "B2", "B2"]);
+    const merged = mergeBoatArchives([
+      {
+        file: "archive-enriched.json",
+        date,
+        records: [race],
+        officialObservations: [
+          {
+            raceId: race.id,
+            kind: "racelist",
+            phase: "pre-cutoff",
+            evidence: { url: "https://www.boatrace.jp/racelist", fetchedAt: `${date}T08:00:00+09:00` },
+            entries: [1, 2, 3, 4, 5, 6].map((boat) => ({
+              boat,
+              nationalWinRate: 7.0 - boat * 0.2,
+              localWinRate: 6.5 - boat * 0.2,
+              motor2Rate: 45 - boat * 2,
+            })),
+          },
+        ],
+      },
+    ]);
+    expect(merged.races[0].entries[0]).toMatchObject({
+      nationalWinRate: 6.8,
+      localWinRate: 6.3,
+      motor2Rate: 43,
+    });
+    const norm = normalizeBoatRace(merged.races[0]);
+    expect(norm.entries[0]).toMatchObject({
+      nationalWinRate: 6.8,
+      localWinRate: 6.3,
+      motorRate2: 43,
+      extraMetricsReason: "ok",
+    });
   });
 });
 

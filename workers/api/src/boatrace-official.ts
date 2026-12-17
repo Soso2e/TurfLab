@@ -1,6 +1,6 @@
 import { load } from "cheerio/slim";
 import {
-  BOATS, GRADES, BoatDataMissing, type BoatOdds, type BoatRace, type BoatResult,
+  BOATS, GRADES, BoatDataMissing, hasWeatherData, type BoatOdds, type BoatRace, type BoatResult,
   type BoatWeather, type Evidence, type Exhibition, type Grade,
 } from "../../../packages/shared/src/boatrace";
 
@@ -303,10 +303,12 @@ export function parseBeforeInfoWeather(page: Page): BeforeInfoWeather {
   const windDirClass = wRoot.find(".is-windDirection .weather1_bodyUnitImage").first().attr("class") ?? "";
   const windDirMatch = windDirClass.match(/\bis-wind(\d+)\b/);
   const windDirection = windDirMatch ? Number(windDirMatch[1]) : null;
+  const windRaw = text(wRoot.find(".is-wind .weather1_bodyUnitLabelData").first().text()).replace(/m$/i, "");
+  const windSpeedM = windRaw === "無風" ? 0 : numOrNull(windRaw);
   return {
     weather: weatherText,
     temperatureC: parseUnitNum(".is-direction", /(?:℃|°C)$/i),
-    windSpeedM: parseUnitNum(".is-wind", /m$/i),
+    windSpeedM,
     windDirection: windDirection !== null && Number.isFinite(windDirection) ? windDirection : null,
     waterTemperatureC: parseUnitNum(".is-waterTemperature", /(?:℃|°C)$/i),
     waveCm: parseUnitNum(".is-wave", /cm$/i),
@@ -374,7 +376,12 @@ function pageCutoff($: ReturnType<typeof load>, page: Page) {
 
 export function parseResult(page: Page): BoatResult | null {
   const $ = load(page.html);
-  const base = { evidence: page.evidence, courses: parseExhibition(page) };
+  const weather = parseBeforeInfoWeather(page);
+  const base = {
+    evidence: page.evidence,
+    courses: parseExhibition(page),
+    ...(hasWeatherData(weather) ? { weather } : {}),
+  };
   const exactHeading = (label: string) => $("th").filter((_, el) => text($(el).text()) === label).first();
   const resultTable = exactHeading("勝式").closest("table");
   const triple = resultTable.find("tbody").filter((_, group) =>

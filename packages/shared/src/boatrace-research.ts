@@ -1,4 +1,4 @@
-import { BOATS, type BoatRecord, type BoatResult, type Grade } from "./boatrace";
+import { BOATS, hasWeatherData, mergeWeather, type BoatRecord, type BoatResult, type BoatWeather, type Grade } from "./boatrace";
 import {
   B11_VERSION,
   evaluateB11,
@@ -47,14 +47,42 @@ export interface MergedArchiveResult {
   missingDays: string[];
 }
 
+interface ArchiveObservationLike {
+  raceId?: string;
+  kind?: string;
+  phase?: string;
+  evidence?: { url: string; fetchedAt: string };
+  entries?: { boat?: number; nationalWinRate?: number | null; localWinRate?: number | null; motor2Rate?: number | null }[];
+  weather?: BoatWeather;
+}
+
 export function mergeBoatArchives(archives: BoatArchiveInput[], missingDays: string[] = []): MergedArchiveResult {
   const races = new Map<string, BoatRecord>();
   const forwardResearch = new Map<string, B11ResearchRecord>();
+  const racelistByRace = new Map<string, { phase?: string; entries: NonNullable<ArchiveObservationLike["entries"]> }>();
+  const weatherByRace = new Map<string, { phase?: string; weather: BoatWeather }>();
   const sources: { file: string; records: number; research: number }[] = [];
   const duplicates = new Set<string>();
 
   for (const archive of archives) {
     sources.push({ file: archive.file, records: archive.records.length, research: archive.research?.length ?? 0 });
+    for (const rawObs of (archive.officialObservations ?? []) as ArchiveObservationLike[]) {
+      if (!rawObs?.raceId) continue;
+      if (rawObs.kind === "racelist" && Array.isArray(rawObs.entries) && rawObs.entries.length) {
+        const prev = racelistByRace.get(rawObs.raceId);
+        if (!prev || (prev.phase !== "pre-cutoff" && rawObs.phase === "pre-cutoff")) {
+          racelistByRace.set(rawObs.raceId, { phase: rawObs.phase, entries: rawObs.entries });
+        }
+      } else if (rawObs.kind === "beforeinfo" && hasWeatherData(rawObs.weather)) {
+        const prev = weatherByRace.get(rawObs.raceId);
+        const merged = prev
+          ? (rawObs.phase === "pre-cutoff" && prev.phase !== "pre-cutoff"
+              ? mergeWeather(rawObs.weather, prev.weather)
+              : mergeWeather(prev.weather, rawObs.weather))
+          : rawObs.weather;
+        if (merged) weatherByRace.set(rawObs.raceId, { phase: rawObs.phase === "pre-cutoff" ? "pre-cutoff" : prev?.phase, weather: merged });
+      }
+    }
     for (const rec of archive.research ?? []) {
       if (rec.kind !== "forward") continue;
       const prev = forwardResearch.get(rec.raceId);
@@ -90,8 +118,35 @@ export function mergeBoatArchives(archives: BoatArchiveInput[], missingDays: str
     }
   }
 
-  const ordered = [...races.values()].sort((a, b) =>
-    a.date.localeCompare(b.date) || (a.cutoff ?? "").localeCompare(b.cutoff ?? "") || a.id.localeCompare(b.id));
+  const ordered = [...races.values()]
+    .map((race) => {
+      const rl = racelistByRace.get(race.id);
+      const w = weatherByRace.get(race.id);
+      let next = race;
+      if (rl && race.entries.length) {
+        const byBoat = new Map(rl.entries.filter((e) => typeof e.boat === "number").map((e) => [e.boat!, e]));
+        next = {
+          ...next,
+          entries: next.entries.map((entry) => {
+            const item = byBoat.get(entry.boat);
+            if (!item) return entry;
+            return {
+              ...entry,
+              nationalWinRate: entry.nationalWinRate ?? item.nationalWinRate ?? null,
+              localWinRate: entry.localWinRate ?? item.localWinRate ?? null,
+              motor2Rate: entry.motor2Rate ?? item.motor2Rate ?? null,
+            };
+          }),
+        };
+      }
+      if (w && next.exhibition) {
+        const mergedWeather = mergeWeather(next.exhibition.weather, w.weather);
+        if (mergedWeather) next = { ...next, exhibition: { ...next.exhibition, weather: mergedWeather } };
+      }
+      return next;
+    })
+    .sort((a, b) =>
+      a.date.localeCompare(b.date) || (a.cutoff ?? "").localeCompare(b.cutoff ?? "") || a.id.localeCompare(b.id));
   return { races: ordered, forwardResearch, sources, duplicateRaces: duplicates.size, missingDays };
 }
 
@@ -114,6 +169,7 @@ export interface NormalizedEntry {
   motorNumber: number | null;
   motorRate2: number | null;
   nationalWinRate: number | null;
+  localWinRate: number | null;
   avgST: number | null;
   extraMetricsReason: MissingReason;
 }
@@ -180,6 +236,12 @@ export function normalizeBoatRace(race: BoatRecord): NormalizedBoatRace {
       ? "not_frozen"
       : gradeAdjusted ? "ok" : frozen?.exhibitionF === null ? "missing" : "invalid";
 
+    const motorRate2 = rawEntry?.motor2Rate ?? null;
+    const nationalWinRate = rawEntry?.nationalWinRate ?? null;
+    const localWinRate = rawEntry?.localWinRate ?? null;
+    const extraMetricsReason: MissingReason =
+      motorRate2 !== null || nationalWinRate !== null || localWinRate !== null ? "ok" : "not_collected";
+
     return {
       boat,
       name: rawEntry?.name ?? "",
@@ -196,10 +258,11 @@ export function normalizeBoatRace(race: BoatRecord): NormalizedBoatRace {
       actualFlying: actual?.flying ?? null,
       finishPosition: finish?.position ?? null,
       motorNumber: null,
-      motorRate2: null,
-      nationalWinRate: null,
+      motorRate2,
+      nationalWinRate,
+      localWinRate,
       avgST: null,
-      extraMetricsReason: "not_collected",
+      extraMetricsReason,
     };
   });
 
