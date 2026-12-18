@@ -16,6 +16,7 @@ import {
   type KeibaPracticeStatsResponse,
 } from "../packages/shared/src/keiba-practice";
 import { KeibaPracticeStore } from "../workers/api/src/keiba-practice";
+import { parseCornerPositions } from "../scripts/keiba-practice-import";
 
 function fakeDoState(): DurableObjectState {
   const database = new DatabaseSync(":memory:");
@@ -334,5 +335,18 @@ describe("keiba practice API store", () => {
     expect(stats.overall.lowSample).toBe(true);
     expect(stats.baselines.length).toBe(2);
     expect(stats.baselines[0].n).toBe(1);
+  });
+});
+
+describe("keiba-practice-import", () => {
+  it("parses NAR corner passing order strings including ties in parentheses", () => {
+    const map = parseCornerPositions("10-1-8-(4,9)-(5,11)");
+    expect(map.get(10)).toBe(1);
+    expect(map.get(1)).toBe(2);
+    expect(map.get(8)).toBe(3);
+    expect(map.get(4)).toBe(4);
+    expect(map.get(9)).toBe(4);
+    expect(map.get(5)).toBe(6);
+    expect(map.get(11)).toBe(6);
   });
 });
