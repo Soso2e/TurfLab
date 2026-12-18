@@ -91,6 +91,7 @@ import {
 } from "./manual-flow";
 import { emitOperationalEvent } from "../../../packages/shared/src/operational-event";
 import { BoatCollector } from "./boatrace-collector";
+import { KeibaPracticeStore } from "./keiba-practice";
 import {
   getTablesMetadata,
   getTableData,
@@ -538,11 +539,13 @@ export async function route(
 export class TurfCoordinator {
   private queue: Promise<void> = Promise.resolve();
   private boat: BoatCollector;
+  private keibaPractice: KeibaPracticeStore;
   constructor(
     private state: DurableObjectState,
     private env: Env,
   ) {
     this.boat = new BoatCollector(state);
+    this.keibaPractice = new KeibaPracticeStore(state);
   }
   async alarm(): Promise<void> {
     const task = this.queue.then(() => this.boat.alarm());
@@ -585,6 +588,8 @@ export class TurfCoordinator {
         const bridgePath = new URL(request.url).pathname;
         if (/^\/api\/boatrace(?:\/|$)/.test(bridgePath))
           return await this.boat.route(request);
+        if (/^\/api\/keiba\/practice(?:\/|$)/.test(bridgePath))
+          return await this.keibaPractice.route(request);
         if (bridgePath === "/api/local-predictions/control") {
           requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
           if (request.method === "GET") {
@@ -1051,7 +1056,10 @@ export class TurfCoordinator {
       (request.method === "GET" && path === "/api/boatrace/research-day") ||
       (request.method === "GET" && path === "/api/boatrace/practice/random") ||
       (request.method === "GET" && path === "/api/boatrace/practice/meta") ||
-      (request.method === "GET" && path === "/api/boatrace/practice/stats")) return handle();
+      (request.method === "GET" && path === "/api/boatrace/practice/stats") ||
+      (request.method === "GET" && path === "/api/keiba/practice/random") ||
+      (request.method === "GET" && path === "/api/keiba/practice/meta") ||
+      (request.method === "GET" && path === "/api/keiba/practice/stats")) return handle();
     const task = this.queue.then(handle);
     this.queue = task.then(
       () => {},
