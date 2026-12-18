@@ -18,6 +18,7 @@ import { MobileRaceBrief } from "./MobileRaceBrief";
 import { GitHubSyncStatus } from "./GitHubSyncStatus";
 import { LocalPredictionStatus } from "./LocalPredictionStatus";
 import { DatabaseExplorer } from "./DatabaseExplorer";
+import { KeibaPracticePortal } from "./KeibaPracticePortal";
 import { HorseResultAnalysisPanel } from "./HorseResultAnalysis";
 import { HorseRunsModal, RacePastRuns } from "./PastRuns";
 import {
@@ -31,6 +32,7 @@ import {
   IconChevronRight,
   IconRefresh,
   IconArrowRight,
+  IconZap,
 } from "./Icons";
 import { RubberDock } from "./RubberDock";
 import {
@@ -1246,7 +1248,9 @@ function App() {
   const [selectedChatReview, setSelectedChatReview] = useState<Row | null>(null);
   const [token, setToken] = useState(() => localStorage.getItem("turflab-token") ?? "");
   const [tokenInput, setTokenInput] = useState("");
-  const [tab, setTab] = useState("today");
+  const [tab, setTab] = useState(() =>
+    window.location.pathname === "/keiba/practice" ? "practice" : "today",
+  );
   const [statsRaceId, setStatsRaceId] = useState<string | null>(null);
   const [raceTab, setRaceTab] = useState("overview");
   const [date, setDate] = useState(today());
@@ -1543,6 +1547,7 @@ function App() {
   const dockActiveId = tab === "detail" ? "today" : tab;
   const dockItems = [
     { id: "today", title: "レース", icon: IconRace },
+    { id: "practice", title: "練習", icon: IconZap },
     { id: "racestats", title: "統計", icon: IconTable },
     { id: "stats", title: "ダッシュボード", icon: IconChart },
     { id: "db", title: "データベース", icon: IconDatabase },
@@ -3300,6 +3305,7 @@ function App() {
                 )}
               </>
             )}
+            {tab === "practice" && <KeibaPracticePortal token={token} />}
             {tab === "racestats" && (
               <StatsPage
                 api={api}
