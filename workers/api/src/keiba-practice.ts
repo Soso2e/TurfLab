@@ -1,4 +1,5 @@
 import {
+  assessKeibaRaceDataCompleteness,
   buildKeibaPreRaceInfo,
   evaluateKeibaPractice,
   isKeibaPracticeTrack,
@@ -7,6 +8,8 @@ import {
   parseKeibaPracticeCheckRequest,
   summarizeKeibaPracticeHistory,
   type KeibaBaselineEval,
+  type KeibaPracticeCheckRequest,
+  type KeibaPracticeCheckResult,
   type KeibaPracticeFilterOptions,
   type KeibaPracticeHistoryEntry,
   type KeibaPracticeRaceRecord,
@@ -93,10 +96,121 @@ export class KeibaPracticeStore {
     this.initialized = true;
   }
 
-  importRaces(races: readonly KeibaPracticeRaceRecord[]): { imported: number; skipped: number } {
+  private recalculateHistoryForRace(record: KeibaPracticeRaceRecord): number {
+    const historyRows = this.sql
+      .exec<{
+        id: number;
+        predictor: string;
+        confidence: number;
+        is_first_attempt: number;
+        checked_at: string;
+        axis: number;
+        partners_json: string;
+        body: string;
+      }>(
+        `SELECT id, predictor, confidence, is_first_attempt, checked_at, axis, partners_json, body
+         FROM keiba_practice_history
+         WHERE race_id = ?`,
+        record.raceId,
+      )
+      .toArray();
+    let updated = 0;
+    for (const row of historyRows) {
+      let prevBody: Partial<KeibaPracticeCheckResult> | null = null;
+      try {
+        prevBody = JSON.parse(row.body) as Partial<KeibaPracticeCheckResult>;
+      } catch {
+        prevBody = null;
+      }
+      const req: KeibaPracticeCheckRequest = {
+        raceId: record.raceId,
+        predictor: row.predictor,
+        axis: row.axis,
+        partners: JSON.parse(row.partners_json) as number[],
+        classifications: prevBody?.answer?.classifications ?? {},
+        excludeReasons: prevBody?.answer?.excludeReasons ?? {},
+        confidence: row.confidence,
+        memo: prevBody?.answer?.memo ?? undefined,
+      };
+      let nextResult: KeibaPracticeCheckResult;
+      try {
+        nextResult = evaluateKeibaPractice(record, req, {
+          isFirstAttempt: row.is_first_attempt === 1,
+          checkedAt: row.checked_at,
+        });
+      } catch {
+        continue;
+      }
+      this.sql.exec(
+        `UPDATE keiba_practice_history SET
+          date = ?,
+          track = ?,
+          race_number = ?,
+          race_name = ?,
+          distance_m = ?,
+          field_size = ?,
+          split = ?,
+          axis_in_top3 = ?,
+          partners_in_top3_count = ?,
+          partners_captured_top2 = ?,
+          excluded_in_top3_count = ?,
+          is_hit = ?,
+          stake_yen = ?,
+          payout_yen = ?,
+          net_yen = ?,
+          miss_reasons = ?,
+          baselines_json = ?,
+          body = ?
+         WHERE id = ?`,
+        nextResult.date,
+        nextResult.track,
+        nextResult.raceNumber,
+        nextResult.raceName,
+        nextResult.distanceM,
+        nextResult.fieldSize,
+        nextResult.split,
+        nextResult.evaluation.axisInTop3 ? 1 : 0,
+        nextResult.evaluation.partnersInTop3Count,
+        nextResult.evaluation.partnersCapturedTop2 ? 1 : 0,
+        nextResult.evaluation.excludedInTop3.length,
+        nextResult.evaluation.isHit ? 1 : 0,
+        nextResult.evaluation.stakeYen,
+        nextResult.evaluation.payoutYen,
+        nextResult.evaluation.netYen,
+        JSON.stringify(nextResult.missReasonTags),
+        JSON.stringify(nextResult.baselines),
+        JSON.stringify(nextResult),
+        row.id,
+      );
+      updated++;
+    }
+    return updated;
+  }
+
+  recalculateAllHistory(): { updated: number } {
+    this.initialize();
+    const raceRows = this.sql
+      .exec<{ body: string }>(
+        "SELECT body FROM keiba_practice_races WHERE race_id IN (SELECT DISTINCT race_id FROM keiba_practice_history)",
+      )
+      .toArray();
+    let updated = 0;
+    for (const row of raceRows) {
+      const record = JSON.parse(row.body) as KeibaPracticeRaceRecord;
+      updated += this.recalculateHistoryForRace(record);
+    }
+    return { updated };
+  }
+
+  importRaces(races: readonly KeibaPracticeRaceRecord[]): {
+    imported: number;
+    skipped: number;
+    historyUpdated: number;
+  } {
     this.initialize();
     let imported = 0;
     let skipped = 0;
+    let historyUpdated = 0;
     for (const r of races) {
       if (
         !r ||
@@ -134,8 +248,9 @@ export class KeibaPracticeStore {
         JSON.stringify(r),
       );
       imported++;
+      historyUpdated += this.recalculateHistoryForRace(r);
     }
-    return { imported, skipped };
+    return { imported, skipped, historyUpdated };
   }
 
   private meta() {
@@ -209,6 +324,7 @@ export class KeibaPracticeStore {
     const predictor = url.searchParams.get("predictor")?.trim() || "soso";
     const unseenOnly = url.searchParams.get("unseenOnly") !== "false";
     const includeOdds = url.searchParams.get("includeOdds") === "true";
+    const includeIncomplete = url.searchParams.get("includeIncomplete") === "true";
 
     const sqlConditions: string[] = [];
     const sqlParams: (string | number)[] = [];
@@ -258,16 +374,24 @@ export class KeibaPracticeStore {
     };
 
     const candidates: KeibaPracticeRaceRecord[] = [];
+    let excludedByCompleteness = 0;
     for (const row of rows) {
       if (unseenOnly && seenIds.has(row.race_id)) continue;
       const record = JSON.parse(row.body) as KeibaPracticeRaceRecord;
-      if (matchesKeibaPracticeFilter(record, filter)) {
-        candidates.push(record);
+      if (!matchesKeibaPracticeFilter(record, filter)) continue;
+      if (!includeIncomplete && !assessKeibaRaceDataCompleteness(record).sufficient) {
+        excludedByCompleteness++;
+        continue;
       }
+      candidates.push(record);
     }
 
     if (candidates.length === 0) {
-      return json({ error: "条件に一致する未見レースが見つかりません" }, 404);
+      const msg =
+        excludedByCompleteness > 0
+          ? "条件に一致する練習可能な未見レースが見つかりません（過去走不足・新馬戦は除外されています）"
+          : "条件に一致する未見レースが見つかりません";
+      return json({ error: msg }, 404);
     }
     const picked = candidates[Math.floor(Math.random() * candidates.length)];
     return json({
@@ -496,6 +620,7 @@ export class KeibaPracticeStore {
     if (path === "check" && request.method === "POST") return this.check(request);
     if (path === "stats" && request.method === "GET") return this.stats(url);
     if (path === "import" && request.method === "POST") return this.importEndpoint(request);
+    if (path === "recalculate" && request.method === "POST") return json(this.recalculateAllHistory());
     return json({ error: "Not found" }, 404);
   }
 }
