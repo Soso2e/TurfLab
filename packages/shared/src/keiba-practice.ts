@@ -100,6 +100,8 @@ export interface KeibaPracticeRaceRecord {
   turn: string | null;
   distanceM: number;
   fieldSize: number;
+  weather?: string | null;
+  going?: string | null;
   split: PracticeSplit;
   horses: KeibaPracticeHorseRecord[];
   officialResult: {
@@ -144,6 +146,15 @@ export interface KeibaDataCompleteness {
   reason: string | null;
 }
 
+export interface KeibaPaceProfile {
+  frontRunnerCount: number;
+  stalkerCount: number;
+  closerCount: number;
+  unknownStyleCount: number;
+  earlyPaceIndex: number | null;
+  projectedPace: "ハイ" | "ミドル" | "スロー" | "不明";
+}
+
 export interface KeibaPracticePreRaceInfo {
   raceId: string;
   date: string;
@@ -156,9 +167,12 @@ export interface KeibaPracticePreRaceInfo {
   turn: string | null;
   distanceM: number;
   fieldSize: number;
+  weather: string | null;
+  going: string | null;
   split: PracticeSplit;
   oddsIncluded: boolean;
   dataCompleteness: KeibaDataCompleteness;
+  paceProfile: KeibaPaceProfile;
   horses: KeibaPracticePreRaceHorse[];
 }
 
@@ -204,6 +218,8 @@ export interface KeibaPracticeCheckResult {
   raceName: string;
   distanceM: number;
   fieldSize: number;
+  weather: string | null;
+  going: string | null;
   split: PracticeSplit;
   predictor: string;
   confidence: number;
@@ -259,6 +275,8 @@ export interface KeibaPracticeHistoryEntry {
   raceName: string;
   distanceM: number;
   fieldSize: number;
+  weather?: string | null;
+  going?: string | null;
   split: PracticeSplit;
   predictor: string;
   confidence: number;
@@ -402,6 +420,87 @@ export function assessKeibaRaceDataCompleteness(
   };
 }
 
+export function computeKeibaPaceProfile(
+  horses: readonly {
+    estimatedRunningStyle: KeibaRunningStyle;
+    priorRuns: readonly KeibaPriorRunSummary[];
+  }[],
+): KeibaPaceProfile {
+  let frontRunnerCount = 0;
+  let stalkerCount = 0;
+  let closerCount = 0;
+  let unknownStyleCount = 0;
+  const horseTenRatios: number[] = [];
+
+  for (const h of horses) {
+    if (h.estimatedRunningStyle === "逃げ") frontRunnerCount++;
+    else if (h.estimatedRunningStyle === "先行") stalkerCount++;
+    else if (h.estimatedRunningStyle === "差し" || h.estimatedRunningStyle === "追込") closerCount++;
+    else unknownStyleCount++;
+
+    const runRatios: number[] = [];
+    for (const run of h.priorRuns) {
+      if (!run.fieldSize || run.fieldSize <= 1 || run.corners.length === 0) continue;
+      const firstCorner = run.corners[0];
+      if (!Number.isFinite(firstCorner) || firstCorner < 1 || firstCorner > run.fieldSize) continue;
+      runRatios.push((firstCorner - 1) / (run.fieldSize - 1));
+    }
+    if (runRatios.length > 0) {
+      horseTenRatios.push(runRatios.reduce((sum, r) => sum + r, 0) / runRatios.length);
+    }
+  }
+
+  const earlyPaceIndex =
+    horseTenRatios.length >= 2
+      ? Math.round(
+          (1 - horseTenRatios.reduce((sum, r) => sum + r, 0) / horseTenRatios.length) * 100,
+        )
+      : null;
+
+  const knownCount = frontRunnerCount + stalkerCount + closerCount;
+  let projectedPace: KeibaPaceProfile["projectedPace"];
+  if (knownCount < 3) {
+    projectedPace = "不明";
+  } else if (frontRunnerCount >= 3 || (frontRunnerCount >= 2 && (earlyPaceIndex ?? 0) >= 60)) {
+    projectedPace = "ハイ";
+  } else if (frontRunnerCount === 0 && stalkerCount <= 2) {
+    projectedPace = "スロー";
+  } else {
+    projectedPace = "ミドル";
+  }
+
+  return {
+    frontRunnerCount,
+    stalkerCount,
+    closerCount,
+    unknownStyleCount,
+    earlyPaceIndex,
+    projectedPace,
+  };
+}
+
+/**
+ * 単勝オッズから人気順位を補完する（既に人気順位がある場合は変更しない）。
+ */
+export function fillPopularityFromWinOdds<
+  T extends { popularity: number | null; winOdds: number | null },
+>(horses: T[]): T[] {
+  if (horses.some((h) => h.popularity != null && h.popularity >= 1)) {
+    return horses;
+  }
+  const ranked = horses
+    .filter((h) => h.winOdds != null && Number.isFinite(h.winOdds) && h.winOdds > 0)
+    .sort((a, b) => (a.winOdds ?? 9999) - (b.winOdds ?? 9999));
+  let rank = 1;
+  for (let i = 0; i < ranked.length; i++) {
+    if (i > 0 && ranked[i].winOdds !== ranked[i - 1].winOdds) {
+      rank = i + 1;
+    }
+    ranked[i].popularity = rank;
+  }
+  return horses;
+}
+
 /**
  * リーク防止済み出馬表を生成する。
  * 着順・タイム・上がり3F・通過順・払戻・確定オッズ・人気を厳格に除外する。
@@ -423,9 +522,12 @@ export function buildKeibaPreRaceInfo(
     turn: record.turn,
     distanceM: record.distanceM,
     fieldSize: record.fieldSize,
+    weather: record.weather ?? null,
+    going: record.going ?? null,
     split: record.split,
     oddsIncluded: includeOdds,
     dataCompleteness: assessKeibaRaceDataCompleteness(record),
+    paceProfile: computeKeibaPaceProfile(record.horses),
     horses: [...record.horses]
       .sort((a, b) => a.horseNumber - b.horseNumber)
       .map((h) => ({
@@ -732,6 +834,8 @@ export function evaluateKeibaPractice(
     raceName: record.raceName,
     distanceM: record.distanceM,
     fieldSize: record.fieldSize,
+    weather: record.weather ?? null,
+    going: record.going ?? null,
     split: record.split,
     predictor: req.predictor,
     confidence: req.confidence,

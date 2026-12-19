@@ -18,6 +18,7 @@ import { parseArgs, promisify } from "node:util";
 import {
   assessKeibaRaceDataCompleteness,
   estimateRunningStyleFromCorners,
+  fillPopularityFromWinOdds,
   isKeibaPracticeTrack,
   type KeibaPracticeHorseRecord,
   type KeibaPracticeRaceRecord,
@@ -326,6 +327,8 @@ async function main() {
     turn: string | null;
     distanceM: number;
     fieldSize: number;
+    weather: string | null;
+    going: string | null;
     cornerMaps: Map<number, number>[];
     horses: RawHorse[];
   }
@@ -370,6 +373,8 @@ async function main() {
     const iDist = col("距離");
     const iField = col("頭数");
     const iCond = col("条件");
+    const iWeather = col("天候");
+    const iGoing = col("馬場");
     const iC1 = col("コーナー通過順1");
     const iC2 = col("コーナー通過順2");
     const iC3 = col("コーナー通過順3");
@@ -401,6 +406,8 @@ async function main() {
         turn: optStr(r[iTurn]),
         distanceM,
         fieldSize: parsePositiveInt(r[iField]) ?? 0,
+        weather: iWeather >= 0 ? optStr(r[iWeather]) : null,
+        going: iGoing >= 0 ? optStr(r[iGoing]) : null,
         cornerMaps,
         horses: [],
       });
@@ -581,6 +588,8 @@ async function main() {
         };
       });
 
+    fillPopularityFromWinOdds(horses);
+
     return {
       raceId,
       date: race.date,
@@ -593,6 +602,8 @@ async function main() {
       turn: race.turn,
       distanceM: race.distanceM,
       fieldSize: race.fieldSize || horses.length,
+      weather: race.weather,
+      going: race.going,
       split: splitMap.get(raceId) ?? "train",
       horses,
       officialResult: {

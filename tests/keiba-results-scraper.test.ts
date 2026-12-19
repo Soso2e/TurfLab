@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   fetchNarOfficialResultDocument,
+  parseNarDebaTable,
   parseNarRaceList,
   parseNarRaceMarkRunners,
   parseNarVenues,
@@ -70,6 +71,9 @@ describe("NAR全レース結果スクレイパー", () => {
       race_name: "テスト1R",
       race_class: "C2",
       scheduled_start_at_jst: "2026-11-24T11:40:00+09:00",
+      weather: "晴",
+      going: "良",
+      field_size: 10,
       has_result: true,
     });
     expect(races[1].has_result).toBe(false);
@@ -134,5 +138,88 @@ describe("NAR全レース結果スクレイパー", () => {
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("実HTMLの16列RaceMarkTableとDebaTableをパースできる", () => {
+    const fullMarkHtml = `
+    <table>
+      <tr class="tBorder">
+        <td class="a">1</td><td>5</td><td class="c">5</td>
+        <td><a href="/HorseMarkInfo?id=1">クァンタムリープ</a></td><td>兵庫</td><td>牡 9</td><td>57.0</td>
+        <td><a href="/RiderMarkInfo?id=1">吉村智 （兵庫）</a></td><td>高馬元</td><td>490(-8)</td>
+        <td>1:35.6</td><td></td><td>42.6</td><td>3-4-3-3</td><td>1</td><td>3.5</td>
+      </tr>
+    </table>`;
+    const runners = parseNarRaceMarkRunners(fullMarkHtml);
+    expect(runners).toHaveLength(1);
+    expect(runners[0]).toMatchObject({
+      position: "1",
+      bracket: 5,
+      horse_number: 5,
+      horse_name: "クァンタムリープ",
+      sex: "牡",
+      age: 9,
+      weight_kg: 57,
+      jockey: "吉村智",
+      trainer: "高馬元",
+      body_weight_kg: 490,
+      body_weight_change_kg: -8,
+      time: "1:35.6",
+      last3f: 42.6,
+      corners: "3-4-3-3",
+      popularity: 1,
+      win_odds: 3.5,
+    });
+
+    const debaHtml = `
+    <div class="raceTitle">
+      <h3>Ｃ３三３歳以上</h3>
+      <div>ダート 1400ｍ（右） 天候：晴 馬場：稍重</div>
+    </div>
+    <table>
+      <tr class="tBorder">
+        <td>1</td><td>1</td><td>ミライチケット</td><td>田野豊（兵庫）</td><td>33.5 (7人気)</td>
+        <td>全 0- 1- 0- 14 場 0- 1- 0- 6 距 0- 1- 0- 5 1:33.4</td>
+        <td>9 26.12.03 良 12頭 園田 右1230 10番</td>
+      </tr>
+      <tr><td>牝3</td><td>55.0</td><td>前走レース</td></tr>
+      <tr><td>リオンディーズ</td><td>松平幸（兵庫）</td><td>449 (0)</td></tr>
+      <tr><td>血統</td><td>牧場</td><td>1:23.4 7-8-10-10 41.5</td></tr>
+    </table>`;
+    const deba = parseNarDebaTable(debaHtml);
+    expect(deba.surface).toBe("ダート");
+    expect(deba.distance_m).toBe(1400);
+    expect(deba.turn).toBe("右");
+    expect(deba.weather).toBe("晴");
+    expect(deba.going).toBe("稍重");
+    expect(deba.horses).toHaveLength(1);
+    expect(deba.horses[0]).toMatchObject({
+      draw_number: 1,
+      horse_number: 1,
+      horse_name: "ミライチケット",
+      jockey: "田野豊",
+      win_odds: 33.5,
+      popularity: 7,
+      sex: "牝",
+      age: 3,
+      weight_kg: 55,
+      trainer: "松平幸",
+      body_weight_kg: 449,
+      body_weight_change_kg: 0,
+      total_record: "0-1-0-14",
+      track_record: "0-1-0-6",
+      distance_record: "0-1-0-5",
+      best_time: "1:33.4",
+    });
+    expect(deba.horses[0].prior_runs).toHaveLength(1);
+    expect(deba.horses[0].prior_runs[0]).toMatchObject({
+      date: "2026-12-03",
+      track: "園田",
+      distanceM: 1230,
+      fieldSize: 12,
+      finish: 9,
+      corners: [7, 8, 10, 10],
+      last3f: 41.5,
+    });
   });
 });
