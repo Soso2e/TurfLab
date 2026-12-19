@@ -16,8 +16,11 @@ import {
   assessKeibaRaceDataCompleteness,
   estimateRunningStyleFromCorners,
   fillPopularityFromWinOdds,
+  isKeibaFinalRace,
   isKeibaPracticeTrack,
   KEIBA_PRACTICE_TRACKS,
+  KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN,
+  parseCornerOrder,
   type KeibaPracticeHorseRecord,
   type KeibaPracticeRaceRecord,
   type KeibaPracticeTrack,
@@ -158,6 +161,7 @@ export function buildKeibaPracticeRecordFromScraped(params: {
         finishTime: runner.time ?? null,
         margin: runner.margin ?? null,
         last3f: runner.last3f ?? null,
+        corners: parseCornerOrder(runner.corners),
         popularity: runner.popularity ?? d?.popularity ?? null,
         winOdds: runner.win_odds ?? d?.win_odds ?? null,
       };
@@ -185,13 +189,19 @@ export function buildKeibaPracticeRecordFromScraped(params: {
   );
   const winPayoutPer100 = winPayout ? winPayout.payout_per_100_yen : null;
 
+  const raceName = summary.race_name || deba?.race_name || `${summary.race_no}R`;
+  const raceClass = summary.race_class || null;
+  const isFinalRace = isKeibaFinalRace(raceName, raceClass);
+  const excludeFromTraining =
+    trioPayoutPer100 != null && trioPayoutPer100 > KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN;
+
   return {
     raceId: `${summary.dateIso}-${summary.trackName}-${summary.race_no}`,
     date: summary.dateIso,
     track: summary.trackName,
     raceNumber: summary.race_no,
-    raceName: summary.race_name || deba?.race_name || `${summary.race_no}R`,
-    raceClass: summary.race_class || null,
+    raceName,
+    raceClass,
     scheduledStartAt: summary.scheduled_start_at_jst,
     surface,
     turn,
@@ -199,6 +209,9 @@ export function buildKeibaPracticeRecordFromScraped(params: {
     fieldSize: summary.field_size || horses.length,
     weather,
     going,
+    isFinalRace,
+    excludeFromTraining,
+    trainingExclusionReason: excludeFromTraining ? "trio_payout_over_11000" : null,
     split: params.split ?? "test",
     horses,
     officialResult: {
@@ -378,11 +391,17 @@ async function main() {
     let withTrioPayout = 0;
     let withWeatherGoing = 0;
     let withPopularity = 0;
+    let withCorners = 0;
+    let finalRaceCount = 0;
+    let trainingExcludedCount = 0;
     const completenessLevels: Record<string, number> = {};
     for (const r of scraped.records) {
       if (r.officialResult.trioPayoutPer100 != null) withTrioPayout++;
       if (r.weather && r.going) withWeatherGoing++;
       if (r.horses.some((h) => h.popularity != null)) withPopularity++;
+      if (r.horses.some((h) => (h.corners?.length ?? 0) > 0)) withCorners++;
+      if (r.isFinalRace) finalRaceCount++;
+      if (r.excludeFromTraining) trainingExcludedCount++;
       const comp = assessKeibaRaceDataCompleteness(r);
       completenessLevels[comp.level] = (completenessLevels[comp.level] ?? 0) + 1;
     }
@@ -398,6 +417,9 @@ async function main() {
           withTrioPayout,
           withWeatherGoing,
           withPopularity,
+          withCorners,
+          finalRaceCount,
+          trainingExcludedCount,
           completenessLevels,
           errorCount: scraped.errors.length,
           errors: scraped.errors.slice(0, 10),

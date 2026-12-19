@@ -10,9 +10,15 @@ import {
   assessKeibaRaceDataCompleteness,
   buildKeibaPreRaceInfo,
   computeKeibaPaceProfile,
+  computeKeibaSameDayTendency,
   estimateRunningStyleFromCorners,
   evaluateKeibaPractice,
+  evaluateKeibaTendencyAlignment,
   fillPopularityFromWinOdds,
+  isKeibaFinalRace,
+  isKeibaTrainingExcluded,
+  matchesKeibaPracticeFilter,
+  parseCornerOrder,
   parseKeibaPracticeCheckRequest,
   type KeibaPracticeHorseRecord,
   type KeibaPracticeRaceRecord,
@@ -679,5 +685,187 @@ describe("keiba-practice completeness & payout backfill", () => {
       officialResult,
     });
     expect(nagoya).toBeNull();
+  });
+
+  it("通過順(corners)をパース・保持し、出題前情報からはリーク除外する", () => {
+    expect(parseCornerOrder("1-1-2-2")).toEqual([1, 1, 2, 2]);
+    expect(parseCornerOrder("１０−９−８−６")).toEqual([10, 9, 8, 6]);
+    expect(parseCornerOrder(null)).toEqual([]);
+
+    const rec = makeRace({
+      horses: makeHorses(8, [1, 2, 3]).map((h, i) => ({
+        ...h,
+        corners: [i + 1, i + 1, i + 1, i + 1],
+      })),
+    });
+    const pre = buildKeibaPreRaceInfo(rec);
+    for (const h of pre.horses) {
+      expect("corners" in h).toBe(false);
+    }
+
+    const res = evaluateKeibaPractice(
+      rec,
+      parseKeibaPracticeCheckRequest({
+        raceId: rec.raceId,
+        axis: 1,
+        partners: [2, 3, 4, 5],
+      }),
+      { isFirstAttempt: true },
+    );
+    expect(res.officialResult.finishes[0].corners).toEqual([1, 1, 1, 1]);
+  });
+
+  it("ファイナル別枠フラグと三連複11000円超え学習除外フラグを判定・フィルタする", () => {
+    expect(isKeibaFinalRace("一発逆転ファイナルレース", "C3")).toBe(true);
+    expect(isKeibaFinalRace("C2一般", "C2")).toBe(false);
+
+    const normalRace = makeRace({
+      raceId: "2026-11-15-高知-11",
+      track: "高知",
+      raceNumber: 11,
+      raceName: "桂浜特別",
+      officialResult: {
+        top3: [1, 2, 3],
+        trioCombination: "1-2-3",
+        trioOdds: 110.0,
+        trioPayoutPer100: 11000,
+        winPayoutPer100: 300,
+      },
+    });
+    const finalHighPayoutRace = makeRace({
+      raceId: "2026-11-15-高知-12",
+      track: "高知",
+      raceNumber: 12,
+      raceName: "一発逆転ファイナルレース",
+      isFinalRace: true,
+      excludeFromTraining: true,
+      officialResult: {
+        top3: [4, 5, 6],
+        trioCombination: "4-5-6",
+        trioOdds: 110.1,
+        trioPayoutPer100: 11010,
+        winPayoutPer100: 1200,
+      },
+    });
+
+    expect(isKeibaTrainingExcluded(normalRace)).toBe(false);
+    expect(isKeibaTrainingExcluded(finalHighPayoutRace)).toBe(true);
+
+    expect(matchesKeibaPracticeFilter(normalRace, { finalRaceMode: "only" })).toBe(false);
+    expect(matchesKeibaPracticeFilter(finalHighPayoutRace, { finalRaceMode: "only" })).toBe(true);
+    expect(matchesKeibaPracticeFilter(finalHighPayoutRace, { finalRaceMode: "exclude" })).toBe(false);
+    expect(matchesKeibaPracticeFilter(finalHighPayoutRace, { excludeTrainingExcluded: true })).toBe(false);
+    expect(matchesKeibaPracticeFilter(normalRace, { excludeTrainingExcluded: true })).toBe(true);
+  });
+
+  it("本日の傾向算出と傾向整合記録をリークなしで評価し、Store集計に反映する", async () => {
+    const store = new KeibaPracticeStore(fakeDoState());
+    const prior1 = makeRace({
+      raceId: "2026-11-15-高知-1",
+      date: "2026-11-15",
+      track: "高知",
+      raceNumber: 1,
+      raceName: "C3-1",
+      horses: makeHorses(8, [1, 2, 3]).map((h, i) => ({
+        ...h,
+        corners: [i + 1, i + 1, i + 1, i + 1],
+      })),
+    });
+    const prior2 = makeRace({
+      raceId: "2026-11-15-高知-2",
+      date: "2026-11-15",
+      track: "高知",
+      raceNumber: 2,
+      raceName: "C3-2",
+      horses: makeHorses(8, [1, 2, 3]).map((h, i) => ({
+        ...h,
+        corners: [i + 1, i + 1, i + 1, i + 1],
+      })),
+    });
+    const target = makeRace({
+      raceId: "2026-11-15-高知-3",
+      date: "2026-11-15",
+      track: "高知",
+      raceNumber: 3,
+      raceName: "一発逆転ファイナルレース",
+      isFinalRace: true,
+      horses: makeHorses(8, [1, 2, 3]).map((h, i) => ({
+        ...h,
+        corners: [i + 1, i + 1, i + 1, i + 1],
+      })),
+      officialResult: {
+        top3: [1, 2, 3],
+        trioCombination: "1-2-3",
+        trioOdds: 15.0,
+        trioPayoutPer100: 1500,
+        winPayoutPer100: 250,
+      },
+    });
+    const highPayout = makeRace({
+      raceId: "2026-11-15-高知-4",
+      date: "2026-11-15",
+      track: "高知",
+      raceNumber: 4,
+      raceName: "波乱特別",
+      excludeFromTraining: true,
+      officialResult: {
+        top3: [6, 7, 8],
+        trioCombination: "6-7-8",
+        trioOdds: 150.0,
+        trioPayoutPer100: 15000,
+        winPayoutPer100: 2000,
+      },
+    });
+
+    store.importRaces([prior1, prior2, target, highPayout]);
+
+    const tendency = computeKeibaSameDayTendency([prior1, prior2]);
+    expect(tendency.bias).toBe("front");
+    const align = evaluateKeibaTendencyAlignment(target, tendency, 1, { userTendencyRead: "front" });
+    expect(align.alignment).toBe("aligned");
+    expect(align.axisAligned).toBe(true);
+
+    // 学習除外(15000円)はデフォルトで出題されない & finalRaceMode=only で3Rが引ける
+    const randRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/random?split=all&finalRaceMode=only"),
+    );
+    expect(randRes.status).toBe(200);
+    const randBody = (await randRes.json()) as {
+      race: { raceId: string; isFinalRace: boolean; sameDayTendency: { bias: string } };
+      poolCount: number;
+    };
+    expect(randBody.race.raceId).toBe("2026-11-15-高知-3");
+    expect(randBody.race.isFinalRace).toBe(true);
+    expect(randBody.race.sameDayTendency.bias).toBe("front");
+    expect(randBody.poolCount).toBe(1);
+
+    // check 実行で傾向整合記録が保存され、stats に集計される
+    const checkRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/check", {
+        method: "POST",
+        body: JSON.stringify({
+          raceId: "2026-11-15-高知-3",
+          predictor: "soso",
+          axis: 1,
+          partners: [2, 3, 4, 5],
+          tendencyRead: "front",
+        }),
+      }),
+    );
+    expect(checkRes.status).toBe(200);
+    const checkBody = (await checkRes.json()) as {
+      isFinalRace: boolean;
+      excludeFromTraining: boolean;
+      tendencyAlignment: { alignment: string; axisAligned: boolean };
+    };
+    expect(checkBody.isFinalRace).toBe(true);
+    expect(checkBody.excludeFromTraining).toBe(false);
+    expect(checkBody.tendencyAlignment.alignment).toBe("aligned");
+    expect(checkBody.tendencyAlignment.axisAligned).toBe(true);
+
+    const statsRes = await store.route(new Request("http://localhost/api/keiba/practice/stats?predictor=soso"));
+    const statsBody = (await statsRes.json()) as KeibaPracticeStatsResponse;
+    expect(statsBody.byFinalRace?.some((b) => b.key === "final" && b.n === 1)).toBe(true);
+    expect(statsBody.byTendencyAlignment?.some((b) => b.key === "aligned" && b.n === 1)).toBe(true);
   });
 });
