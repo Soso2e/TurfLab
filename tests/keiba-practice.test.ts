@@ -9,8 +9,10 @@ import {
 import {
   assessKeibaRaceDataCompleteness,
   buildKeibaPreRaceInfo,
+  computeKeibaPaceProfile,
   estimateRunningStyleFromCorners,
   evaluateKeibaPractice,
+  fillPopularityFromWinOdds,
   parseKeibaPracticeCheckRequest,
   type KeibaPracticeHorseRecord,
   type KeibaPracticeRaceRecord,
@@ -22,6 +24,7 @@ import {
   parseCornerPositions,
   type ArchiveOddsIndex,
 } from "../scripts/keiba-practice-import";
+import { buildKeibaPracticeRecordFromScraped } from "../scripts/keiba-practice-scrape";
 
 function fakeDoState(): DurableObjectState {
   const database = new DatabaseSync(":memory:");
@@ -107,6 +110,8 @@ function makeRace(overrides: Partial<KeibaPracticeRaceRecord> = {}): KeibaPracti
     turn: "右",
     distanceM: overrides.distanceM ?? 1400,
     fieldSize,
+    weather: overrides.weather ?? null,
+    going: overrides.going ?? null,
     split: overrides.split ?? "train",
     horses: overrides.horses ?? makeHorses(fieldSize, top3),
     officialResult: overrides.officialResult ?? {
@@ -537,5 +542,142 @@ describe("keiba-practice completeness & payout backfill", () => {
     expect(lockedJson.lockedResult.officialResult.trioPayoutPer100).toBe(2400);
     expect(lockedJson.lockedResult.evaluation.payoutYen).toBe(2400);
     expect(lockedJson.lockedResult.evaluation.roi).toBeCloseTo(4.0);
+  });
+
+  it("展開予想材料(paceProfile)をリークなしで算出し、天候・馬場を出題情報に含める", () => {
+    const baseHorses = makeHorses(6, [1, 2, 3]);
+    const overrides: Record<number, Partial<KeibaPracticeHorseRecord>> = {
+      1: {
+        estimatedRunningStyle: "逃げ",
+        priorRuns: [{ date: "2026-06-01", track: "園田", distanceM: 1400, surface: "ダート", fieldSize: 10, finish: 1, corners: [1, 1, 1, 1], last3f: 39.5 }],
+      },
+      2: {
+        estimatedRunningStyle: "逃げ",
+        priorRuns: [{ date: "2026-06-01", track: "園田", distanceM: 1400, surface: "ダート", fieldSize: 10, finish: 2, corners: [2, 2, 2, 2], last3f: 40.0 }],
+      },
+      3: {
+        estimatedRunningStyle: "逃げ",
+        priorRuns: [{ date: "2026-06-01", track: "園田", distanceM: 1400, surface: "ダート", fieldSize: 10, finish: 3, corners: [1, 2, 3, 3], last3f: 40.2 }],
+      },
+      4: {
+        estimatedRunningStyle: "先行",
+        priorRuns: [{ date: "2026-06-01", track: "園田", distanceM: 1400, surface: "ダート", fieldSize: 10, finish: 4, corners: [4, 4, 4, 4], last3f: 39.8 }],
+      },
+      5: {
+        estimatedRunningStyle: "差し",
+        priorRuns: [{ date: "2026-06-01", track: "園田", distanceM: 1400, surface: "ダート", fieldSize: 10, finish: 5, corners: [7, 7, 6, 5], last3f: 38.9 }],
+      },
+      6: { estimatedRunningStyle: "不明", priorRuns: [] },
+    };
+    const race = makeRace({
+      weather: "晴",
+      going: "稍重",
+      horses: baseHorses.map((h) => ({ ...h, ...(overrides[h.horseNumber] ?? {}) })),
+    });
+    const pre = buildKeibaPreRaceInfo(race);
+    expect(pre.weather).toBe("晴");
+    expect(pre.going).toBe("稍重");
+    expect(pre.paceProfile).toEqual({
+      frontRunnerCount: 3,
+      stalkerCount: 1,
+      closerCount: 1,
+      unknownStyleCount: 1,
+      earlyPaceIndex: expect.any(Number),
+      projectedPace: "ハイ",
+    });
+    expect(pre.paceProfile.earlyPaceIndex!).toBeGreaterThan(60);
+
+    // 過去走データが空のときは不明・nullで落ちない
+    const emptyPace = computeKeibaPaceProfile([
+      { estimatedRunningStyle: "不明", priorRuns: [] },
+      { estimatedRunningStyle: "不明", priorRuns: [] },
+    ]);
+    expect(emptyPace).toEqual({
+      frontRunnerCount: 0,
+      stalkerCount: 0,
+      closerCount: 0,
+      unknownStyleCount: 2,
+      earlyPaceIndex: null,
+      projectedPace: "不明",
+    });
+  });
+
+  it("fillPopularityFromWinOdds は人気未設定時に単勝オッズから補完し、既存人気は上書きしない", () => {
+    const horses = [
+      { popularity: null as number | null, winOdds: 5.5 },
+      { popularity: null as number | null, winOdds: 2.1 },
+      { popularity: null as number | null, winOdds: 2.1 },
+      { popularity: null as number | null, winOdds: null },
+    ];
+    fillPopularityFromWinOdds(horses);
+    expect(horses.map((h) => h.popularity)).toEqual([3, 1, 1, null]);
+
+    const existing = [
+      { popularity: 2 as number | null, winOdds: 1.5 },
+      { popularity: 1 as number | null, winOdds: 3.0 },
+    ];
+    fillPopularityFromWinOdds(existing);
+    expect(existing.map((h) => h.popularity)).toEqual([2, 1]);
+  });
+
+  it("buildKeibaPracticeRecordFromScraped は対象3場のみ構築し、名古屋や同着を除外する", () => {
+    const baseSummary = {
+      babaCode: "27",
+      trackName: "園田",
+      dateIso: "2026-12-18",
+      race_no: 1,
+      race_name: "C3テスト",
+      race_class: "C3",
+      scheduled_start_at_jst: "2026-12-18T10:40:00+09:00",
+      course_text: "右1400m",
+      weather: "晴",
+      going: "良",
+      field_size: 5,
+      has_result: true,
+      mark_url: null,
+      deba_url: null,
+    };
+    const runners = [1, 2, 3, 4, 5].map((n) => ({
+      position: String(n),
+      bracket: n,
+      horse_number: n,
+      horse_name: `馬${n}`,
+      jockey: `騎手${n}`,
+      weight_kg: 55,
+      time: `1:30.${n}`,
+      popularity: n,
+      win_odds: n * 2.1,
+    }));
+    const officialResult = {
+      finish_order_json: [[1], [2], [3], [4], [5]],
+      entry_status_json: {},
+      payouts: [
+        { ticket_type: "win", selections_json: [1], payout_per_100_yen: 210, refund_rule_json: null },
+        { ticket_type: "trio", selections_json: [1, 2, 3], payout_per_100_yen: 1450, refund_rule_json: null },
+      ],
+      pace_observation: { laps_s: [], corners: [] },
+    };
+
+    const rec = buildKeibaPracticeRecordFromScraped({
+      summary: baseSummary,
+      deba: null,
+      runners,
+      officialResult,
+    });
+    expect(rec).not.toBeNull();
+    expect(rec!.weather).toBe("晴");
+    expect(rec!.going).toBe("良");
+    expect(rec!.distanceM).toBe(1400);
+    expect(rec!.officialResult.trioPayoutPer100).toBe(1450);
+    expect(rec!.officialResult.winPayoutPer100).toBe(210);
+
+    // 名古屋は除外
+    const nagoya = buildKeibaPracticeRecordFromScraped({
+      summary: { ...baseSummary, babaCode: "24", trackName: "名古屋" },
+      deba: null,
+      runners,
+      officialResult,
+    });
+    expect(nagoya).toBeNull();
   });
 });

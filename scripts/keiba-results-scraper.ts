@@ -3,6 +3,7 @@ import path from "node:path";
 import { load } from "cheerio/slim";
 import { trackFromBabaCode } from "../packages/shared/src/course-catalog";
 import type { Row } from "../packages/shared/src/domain";
+import type { KeibaPriorRunSummary } from "../packages/shared/src/keiba-practice";
 import { parseKeibaMarkTable, type ParsedOfficialResult } from "./keiba-html-parser";
 
 const KEIBA_ROOT = "https://www.keiba.go.jp";
@@ -24,6 +25,9 @@ export interface NarRaceSummary {
   race_class: string;
   scheduled_start_at_jst: string | null;
   course_text: string;
+  weather?: string | null;
+  going?: string | null;
+  field_size?: number | null;
   has_result: boolean;
   mark_url: string | null;
   deba_url: string | null;
@@ -34,11 +38,49 @@ export interface NarRunnerResult {
   bracket: number | null;
   horse_number: number;
   horse_name: string;
+  sex?: string | null;
+  age?: number | null;
   jockey: string;
+  trainer?: string | null;
   weight_kg: number | null;
+  body_weight_kg?: number | null;
+  body_weight_change_kg?: number | null;
   time: string | null;
+  margin?: string | null;
+  last3f?: number | null;
+  corners?: string | null;
   popularity: number | null;
   win_odds: number | null;
+}
+
+export interface NarDebaHorse {
+  horse_number: number;
+  draw_number: number | null;
+  horse_name: string;
+  sex: string | null;
+  age: number | null;
+  jockey: string | null;
+  weight_kg: number | null;
+  trainer: string | null;
+  body_weight_kg: number | null;
+  body_weight_change_kg: number | null;
+  win_odds: number | null;
+  popularity: number | null;
+  total_record: string | null;
+  track_record: string | null;
+  distance_record: string | null;
+  best_time: string | null;
+  prior_runs: KeibaPriorRunSummary[];
+}
+
+export interface NarDebaTableParsed {
+  surface: "ダート" | "芝";
+  distance_m: number | null;
+  turn: string | null;
+  weather: string | null;
+  going: string | null;
+  race_name: string | null;
+  horses: NarDebaHorse[];
 }
 
 export interface NarRaceArchiveEntry extends NarRaceSummary {
@@ -61,6 +103,18 @@ export interface NarDailyResultsArchive {
 }
 
 const clean = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ");
+
+export function narRaceListUrl(babaCode: string, dateIso: string): string {
+  const [y, m, d] = dateIso.split("-");
+  const dateQuery = `${y}%2F${m}%2F${d}`;
+  return `${KEIBA_ROOT}/KeibaWeb/TodayRaceInfo/RaceList?k_raceDate=${dateQuery}&k_babaCode=${babaCode}`;
+}
+
+export function narDebaTableUrl(babaCode: string, dateIso: string, raceNo: number): string {
+  const [y, m, d] = dateIso.split("-");
+  const dateQuery = `${y}%2F${m}%2F${d}`;
+  return `${KEIBA_ROOT}/KeibaWeb/TodayRaceInfo/DebaTable?k_raceDate=${dateQuery}&k_babaCode=${babaCode}&k_raceNo=${raceNo}`;
+}
 
 export function narMarkTableUrl(babaCode: string, dateIso: string, raceNo: number): string {
   const [y, m, d] = dateIso.split("-");
@@ -108,6 +162,10 @@ export function parseNarRaceList(html: string, babaCode: string, dateIso: string
     const markLink = $(row).find('a[href*="RaceMarkTable"]').first();
     const race_name = clean(debaLink.text() || cells.eq(4).text());
     const course_text = clean(cells.eq(5).text());
+    const weather = cells.length > 6 ? clean(cells.eq(6).text()) || null : null;
+    const going = cells.length > 7 ? clean(cells.eq(7).text()) || null : null;
+    const fieldRaw = cells.length > 8 ? Number(clean(cells.eq(8).text())) : NaN;
+    const field_size = Number.isInteger(fieldRaw) && fieldRaw > 0 ? fieldRaw : null;
     const debaHref = debaLink.attr("href");
     const markHref = markLink.attr("href");
     const has_result = Boolean(markHref);
@@ -121,6 +179,9 @@ export function parseNarRaceList(html: string, babaCode: string, dateIso: string
       race_class,
       scheduled_start_at_jst,
       course_text,
+      weather,
+      going,
+      field_size,
       has_result,
       mark_url: markHref ? new URL(markHref, KEIBA_ROOT).toString() : null,
       deba_url: debaHref ? new URL(debaHref, KEIBA_ROOT).toString() : null,
@@ -128,6 +189,29 @@ export function parseNarRaceList(html: string, babaCode: string, dateIso: string
   });
 
   return races;
+}
+
+function parseSexAge(raw: string): { sex: string | null; age: number | null } {
+  const m = clean(raw).match(/^([牡牝セ騙])\s*(\d+)$/);
+  if (!m) return { sex: null, age: null };
+  return { sex: m[1], age: Number(m[2]) };
+}
+
+function parseBodyWeight(raw: string): { bodyWeightKg: number | null; bodyWeightChangeKg: number | null } {
+  const text = clean(raw);
+  const m = text.match(/^(\d{3})\s*\(([+-]?\d+)\)/);
+  if (m) {
+    return { bodyWeightKg: Number(m[1]), bodyWeightChangeKg: Number(m[2]) };
+  }
+  const simple = text.match(/^(\d{3})$/);
+  if (simple) {
+    return { bodyWeightKg: Number(simple[1]), bodyWeightChangeKg: null };
+  }
+  return { bodyWeightKg: null, bodyWeightChangeKg: null };
+}
+
+function stripAffil(raw: string): string {
+  return clean(raw).replace(/[（(][^）)]*[）)]$/u, "").trim();
 }
 
 export function parseNarRaceMarkRunners(html: string): NarRunnerResult[] {
@@ -142,14 +226,28 @@ export function parseNarRaceMarkRunners(html: string): NarRunnerResult[] {
     const bracketRaw = Number(clean(cells.eq(1).text()));
     const bracket = Number.isInteger(bracketRaw) && bracketRaw >= 1 && bracketRaw <= 8 ? bracketRaw : null;
     const horse_name = clean($(row).find('a[href*="HorseMarkInfo"]').first().text() || cells.eq(3).text());
-    const jockey = clean($(row).find('a[href*="RiderMarkInfo"]').first().text() || cells.eq(5).text());
+
+    // 実ページは16列（4:所属, 5:性齢, 6:斤量, 7:騎手, 8:調教師, 9:馬体重, 10:タイム, 11:着差, 12:上がり3F, 13:通過順, 14:人気, 15:単勝オッズ）
+    // 簡易フィクスチャは12列（4:性齢, 5:騎手, 6:斤量, 7:タイム, 8:着差, 9:上がり3F, 10:人気, 11:単勝オッズ）
+    const isFullLayout = cells.length >= 16;
+    const sexAge = parseSexAge(cells.eq(isFullLayout ? 5 : 4).text());
+    const jockeyRaw = clean(
+      $(row).find('a[href*="RiderMarkInfo"]').first().text() || cells.eq(isFullLayout ? 7 : 5).text(),
+    );
+    const jockey = stripAffil(jockeyRaw);
+    const trainer = isFullLayout ? stripAffil(cells.eq(8).text()) || null : null;
     const weightRaw = Number(clean(cells.eq(6).text()).replace(/[^\d.]/g, ""));
     const weight_kg = Number.isFinite(weightRaw) && weightRaw > 30 ? weightRaw : null;
-    const timeText = clean(cells.eq(7).text());
+    const bw = isFullLayout ? parseBodyWeight(cells.eq(9).text()) : { bodyWeightKg: null, bodyWeightChangeKg: null };
+    const timeText = clean(cells.eq(isFullLayout ? 10 : 7).text());
     const time = /^\d+:\d{2}\.\d$|^\d{2}\.\d$/.test(timeText) ? timeText : null;
-    const popRaw = Number(clean(cells.eq(10).text()));
+    const margin = isFullLayout ? clean(cells.eq(11).text()) || null : null;
+    const last3fRaw = Number(clean(cells.eq(isFullLayout ? 12 : 9).text()));
+    const last3f = Number.isFinite(last3fRaw) && last3fRaw > 20 && last3fRaw < 70 ? last3fRaw : null;
+    const corners = isFullLayout ? clean(cells.eq(13).text()) || null : null;
+    const popRaw = Number(clean(cells.eq(isFullLayout ? 14 : 10).text()));
     const popularity = Number.isInteger(popRaw) && popRaw > 0 ? popRaw : null;
-    const oddsRaw = Number(clean(cells.eq(11).text()));
+    const oddsRaw = Number(clean(cells.eq(isFullLayout ? 15 : 11).text()));
     const win_odds = Number.isFinite(oddsRaw) && oddsRaw >= 1 ? oddsRaw : null;
 
     runners.push({
@@ -157,14 +255,174 @@ export function parseNarRaceMarkRunners(html: string): NarRunnerResult[] {
       bracket,
       horse_number,
       horse_name,
+      sex: sexAge.sex,
+      age: sexAge.age,
       jockey,
+      trainer,
       weight_kg,
+      body_weight_kg: bw.bodyWeightKg,
+      body_weight_change_kg: bw.bodyWeightChangeKg,
       time,
+      margin,
+      last3f,
+      corners,
       popularity,
       win_odds,
     });
   });
   return runners;
+}
+
+export function parseNarDebaTable(html: string): NarDebaTableParsed {
+  const $ = load(html);
+  const headerText = clean($(".raceTitle, .dataArea, .plusInfo, ul.dataInfo").text());
+  const surfaceMatch = headerText.match(/(ダート|芝)\s*([0-9,]+)\s*[mｍ]\s*[（(](右|左|直)[）)]/i)
+    ?? headerText.match(/(ダート|芝)\s*([0-9,]+)\s*[mｍ]/i);
+  const surface: "ダート" | "芝" = surfaceMatch?.[1] === "芝" ? "芝" : "ダート";
+  const distance_m = surfaceMatch?.[2] ? Number(surfaceMatch[2].replace(/,/g, "")) : null;
+  const turn = surfaceMatch?.[3] ?? null;
+
+  const weatherMatch = headerText.match(/天候[：:]\s*([^\s\u3000]+)/);
+  const goingMatch = headerText.match(/馬場[：:]\s*([^\s\u3000]+)/);
+  const weather = weatherMatch?.[1] ?? null;
+  const going = goingMatch?.[1] ?? null;
+  const race_name = clean($("h3").first().text()) || null;
+
+  const horses: NarDebaHorse[] = [];
+  const allRows = $("tr.tBorder").first().parent().children("tr").toArray();
+
+  for (let idx = 0; idx < allRows.length; idx++) {
+    const row = allRows[idx];
+    if (!$(row).hasClass("tBorder")) continue;
+    const cells = $(row).children("td");
+    if (cells.length < 6) continue;
+
+    const drawRaw = Number(clean(cells.eq(0).text()));
+    const draw_number = Number.isInteger(drawRaw) && drawRaw >= 1 && drawRaw <= 8 ? drawRaw : null;
+    const horse_number = Number(clean(cells.eq(1).text()));
+    if (!Number.isInteger(horse_number) || horse_number <= 0) continue;
+
+    const horse_name = clean(cells.eq(2).text());
+    const jockey = stripAffil(cells.eq(3).text()) || null;
+
+    const oddsCell = clean(cells.eq(4).text());
+    const oddsMatch = oddsCell.match(/(\d+(?:\.\d+)?)\s*\((\d+)人気\)/);
+    const win_odds = oddsMatch ? Number(oddsMatch[1]) : null;
+    const popularity = oddsMatch ? Number(oddsMatch[2]) : null;
+
+    const recCell = clean(cells.eq(5).text());
+    const total_record = recCell.match(/全\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
+    const track_record = recCell.match(/場\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
+    const distance_record = recCell.match(/距\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
+    const best_time = recCell.match(/(\d+:\d{2}\.\d)/)?.[1] ?? null;
+
+    // 次行〜最大3行を同馬の付帯情報として読む
+    let sex: string | null = null;
+    let age: number | null = null;
+    let weight_kg: number | null = null;
+    let trainer: string | null = null;
+    let body_weight_kg: number | null = null;
+    let body_weight_change_kg: number | null = null;
+    const subRows: ReturnType<typeof $>[] = [];
+    for (let off = 1; off <= 4 && idx + off < allRows.length; off++) {
+      const next = allRows[idx + off];
+      if ($(next).hasClass("tBorder")) break;
+      subRows.push($(next));
+    }
+
+    if (subRows[0]) {
+      const subCells = subRows[0].children("td");
+      const sa = parseSexAge(subCells.eq(0).text());
+      sex = sa.sex;
+      age = sa.age;
+      const wRaw = Number(clean(subCells.eq(1).text()).replace(/[^\d.]/g, ""));
+      if (Number.isFinite(wRaw) && wRaw > 30) weight_kg = wRaw;
+    }
+    if (subRows[1]) {
+      const subCells = subRows[1].children("td");
+      trainer = stripAffil(subCells.eq(1).text()) || null;
+      const bw = parseBodyWeight(subCells.eq(2).text());
+      body_weight_kg = bw.bodyWeightKg;
+      body_weight_change_kg = bw.bodyWeightChangeKg;
+    }
+
+    const detailCells = subRows[2] ? subRows[2].children("td").toArray() : [];
+    const prior_runs: KeibaPriorRunSummary[] = [];
+    for (let rIdx = 0; rIdx < 5; rIdx++) {
+      const cell = cells.eq(6 + rIdx);
+      if (!cell || cell.length === 0) continue;
+      const cellText = clean(cell.text());
+      if (!cellText) continue;
+
+      const finishMatch = cellText.match(/^(\d+)\s+(\d{2})\.(\d{2})\.(\d{2})/);
+      const dateMatch = cellText.match(/(\d{2})\.(\d{2})\.(\d{2})/);
+      if (!dateMatch) continue;
+      const date = `20${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+      const finish = finishMatch ? Number(finishMatch[1]) : null;
+      const fieldMatch = cellText.match(/(\d+)頭/);
+      const fieldSize = fieldMatch ? Number(fieldMatch[1]) : null;
+      const courseMatch = cellText.match(/(\S+)\s+(?:[右左直])(\d{3,4})/);
+      const runTrack = courseMatch?.[1] ?? "";
+      const runDist = courseMatch ? Number(courseMatch[2]) : null;
+
+      let corners: number[] = [];
+      let last3f: number | null = null;
+      const dCell = detailCells[2 + rIdx];
+      if (dCell) {
+        const dText = clean($(dCell).text());
+        const cornerMatch = dText.match(/(\d+(?:-\d+)+)/);
+        if (cornerMatch) {
+          corners = cornerMatch[1].split("-").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+        }
+        const l3fMatch = dText.match(/\b(\d{2}\.\d)\b(?!\s*\d{2}\.\d)/g);
+        if (l3fMatch && l3fMatch.length > 0) {
+          const val = Number(l3fMatch[l3fMatch.length - 1]);
+          if (Number.isFinite(val) && val > 25 && val < 60) last3f = val;
+        }
+      }
+
+      prior_runs.push({
+        date,
+        track: runTrack,
+        distanceM: runDist,
+        surface: "ダート",
+        fieldSize,
+        finish,
+        corners,
+        last3f,
+      });
+    }
+
+    horses.push({
+      horse_number,
+      draw_number,
+      horse_name,
+      sex,
+      age,
+      jockey,
+      weight_kg,
+      trainer,
+      body_weight_kg,
+      body_weight_change_kg,
+      win_odds,
+      popularity,
+      total_record,
+      track_record,
+      distance_record,
+      best_time,
+      prior_runs,
+    });
+  }
+
+  return {
+    surface,
+    distance_m,
+    turn,
+    weather,
+    going,
+    race_name,
+    horses,
+  };
 }
 
 export async function fetchNarOfficialResultDocument(

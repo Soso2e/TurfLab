@@ -391,9 +391,25 @@ export function KeibaPracticePortal({ token }: { token: string }) {
             <div className="pill-row">
               <span className="pill">{race.surface} {race.distanceM}m {race.turn ?? ""}</span>
               <span className="pill">{race.fieldSize}頭</span>
+              {(race.weather || race.going) && (
+                <span className="pill">
+                  天候: {race.weather ?? "—"} / 馬場: {race.going ?? "—"}
+                </span>
+              )}
               <span className="pill">{PRACTICE_SPLIT_LABELS[race.split]}</span>
               {!race.oddsIncluded && <span className="pill">オッズ非表示</span>}
             </div>
+          </div>
+
+          <div className="pill-row" style={{ marginTop: "0.5rem" }}>
+            <span className="pill">想定ペース: {race.paceProfile.projectedPace}</span>
+            <span className="pill">
+              脚質分布: 逃げ{race.paceProfile.frontRunnerCount} / 先行{race.paceProfile.stalkerCount} / 差し追込{race.paceProfile.closerCount}
+              {race.paceProfile.unknownStyleCount > 0 ? ` / 不明${race.paceProfile.unknownStyleCount}` : ""}
+            </span>
+            <span className="pill">
+              テンの速さ指標: {race.paceProfile.earlyPaceIndex !== null ? `${race.paceProfile.earlyPaceIndex}` : "—"}
+            </span>
           </div>
 
           <div className="table-scroll" style={{ marginTop: "0.75rem" }}>
@@ -527,6 +543,11 @@ export function KeibaPracticePortal({ token }: { token: string }) {
           </h3>
           <div className="pill-row" style={{ marginBottom: "0.75rem" }}>
             <span className="pill">確定3着内: {checkResult.officialResult.top3.join("-")}</span>
+            {(checkResult.weather || checkResult.going) && (
+              <span className="pill">
+                天候: {checkResult.weather ?? "—"} / 馬場: {checkResult.going ?? "—"}
+              </span>
+            )}
             <span className="pill">
               三連複配当: {fmtYen(checkResult.officialResult.trioPayoutPer100)} (
               {checkResult.officialResult.trioOdds ?? "—"}倍)
