@@ -7,6 +7,7 @@ import {
   isLowSample,
 } from "../packages/shared/src/practice-core";
 import {
+  assessKeibaRaceDataCompleteness,
   buildKeibaPreRaceInfo,
   estimateRunningStyleFromCorners,
   evaluateKeibaPractice,
@@ -16,7 +17,11 @@ import {
   type KeibaPracticeStatsResponse,
 } from "../packages/shared/src/keiba-practice";
 import { KeibaPracticeStore } from "../workers/api/src/keiba-practice";
-import { parseCornerPositions } from "../scripts/keiba-practice-import";
+import {
+  collectNarOddsLine,
+  parseCornerPositions,
+  type ArchiveOddsIndex,
+} from "../scripts/keiba-practice-import";
 
 function fakeDoState(): DurableObjectState {
   const database = new DatabaseSync(":memory:");
@@ -339,7 +344,7 @@ describe("keiba practice API store", () => {
 });
 
 describe("keiba-practice-import", () => {
-  it("parses NAR corner passing order strings including ties in parentheses", () => {
+  it("parses NAR corner passing order strings including ties, commas, and equals", () => {
     const map = parseCornerPositions("10-1-8-(4,9)-(5,11)");
     expect(map.get(10)).toBe(1);
     expect(map.get(1)).toBe(2);
@@ -348,5 +353,189 @@ describe("keiba-practice-import", () => {
     expect(map.get(9)).toBe(4);
     expect(map.get(5)).toBe(6);
     expect(map.get(11)).toBe(6);
+
+    const commaEq = parseCornerPositions("(2,4,6),1,7,(5,10),3,9=8");
+    expect(commaEq.get(2)).toBe(1);
+    expect(commaEq.get(4)).toBe(1);
+    expect(commaEq.get(6)).toBe(1);
+    expect(commaEq.get(1)).toBe(4);
+    expect(commaEq.get(7)).toBe(5);
+    expect(commaEq.get(5)).toBe(6);
+    expect(commaEq.get(10)).toBe(6);
+    expect(commaEq.get(3)).toBe(8);
+    expect(commaEq.get(9)).toBe(9);
+    expect(commaEq.get(8)).toBe(10);
+  });
+
+  it("collects win and winning trio odds from NAR odds CSV lines", () => {
+    const targetCombos = new Map<string, string>([["2026-08-01|園田|11", "1-3-6"]]);
+    const index: ArchiveOddsIndex = {
+      winOddsByRace: new Map(),
+      trioOddsByRace: new Map(),
+    };
+    collectNarOddsLine("園田,20260801,11,単勝,1,,,3.4,,1", targetCombos, index);
+    collectNarOddsLine("園田,20260801,11,３連複,1,3,6,24.5,,5", targetCombos, index);
+    collectNarOddsLine("園田,20260801,11,３連複,1,2,3,10.0,,1", targetCombos, index);
+    collectNarOddsLine("帯広ば,20260801,11,３連複,1,3,6,99.9,,10", targetCombos, index);
+
+    expect(index.winOddsByRace.get("2026-08-01|園田|11")?.get(1)).toBe(3.4);
+    expect(index.trioOddsByRace.get("2026-08-01|園田|11")).toBe(24.5);
+  });
+});
+
+describe("keiba-practice completeness & payout backfill", () => {
+  it("assesses data completeness and excludes incomplete/maiden races by default in random", async () => {
+    const noPriorHorses = makeHorses(8, [1, 2, 3]).map((h) => ({
+      ...h,
+      priorRuns: [],
+      estimatedRunningStyle: "不明" as const,
+    }));
+    const rNoPrior = makeRace({
+      raceId: "2026-06-01-園田-1",
+      date: "2026-06-01",
+      raceName: "Ｃ３二",
+      fieldSize: 8,
+      horses: noPriorHorses,
+    });
+    const rMaiden = makeRace({
+      raceId: "2026-07-05-園田-2",
+      date: "2026-07-05",
+      raceName: "２歳新馬",
+      fieldSize: 8,
+    });
+    const rComplete = makeRace({
+      raceId: "2026-08-01-園田-11",
+      date: "2026-08-01",
+      raceName: "Ｂ１特別",
+      fieldSize: 8,
+    });
+
+    expect(assessKeibaRaceDataCompleteness(rNoPrior).sufficient).toBe(false);
+    expect(assessKeibaRaceDataCompleteness(rNoPrior).level).toBe("minimal");
+    expect(assessKeibaRaceDataCompleteness(rMaiden).sufficient).toBe(false);
+    expect(assessKeibaRaceDataCompleteness(rMaiden).isMaidenOrNewcomer).toBe(true);
+    expect(assessKeibaRaceDataCompleteness(rComplete).sufficient).toBe(true);
+    expect(buildKeibaPreRaceInfo(rComplete).dataCompleteness.level).toBe("full");
+
+    const store = new KeibaPracticeStore(fakeDoState());
+    store.importRaces([rNoPrior, rMaiden, rComplete]);
+
+    // デフォルトでは rComplete のみが出題される
+    const randRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/random?predictor=soso"),
+    );
+    expect(randRes.status).toBe(200);
+    const randData = (await randRes.json()) as {
+      race: { raceId: string; dataCompleteness: { sufficient: boolean } };
+      poolCount: number;
+    };
+    expect(randData.race.raceId).toBe("2026-08-01-園田-11");
+    expect(randData.poolCount).toBe(1);
+    expect(randData.race.dataCompleteness.sufficient).toBe(true);
+
+    // 2026-06 だけを指定すると除外により404、includeIncomplete=true で取得可能
+    const juneEmpty = await store.route(
+      new Request("http://localhost/api/keiba/practice/random?predictor=soso&from=2026-06-01&to=2026-06-30"),
+    );
+    expect(juneEmpty.status).toBe(404);
+
+    const juneIncluded = await store.route(
+      new Request(
+        "http://localhost/api/keiba/practice/random?predictor=soso&from=2026-06-01&to=2026-06-30&includeIncomplete=true",
+      ),
+    );
+    expect(juneIncluded.status).toBe(200);
+    const juneData = (await juneIncluded.json()) as {
+      race: { raceId: string; dataCompleteness: { sufficient: boolean; level: string } };
+    };
+    expect(juneData.race.raceId).toBe("2026-06-01-園田-1");
+    expect(juneData.race.dataCompleteness.sufficient).toBe(false);
+    expect(juneData.race.dataCompleteness.level).toBe("minimal");
+  });
+
+  it("backfills payouts and ROI into existing history records when races are re-imported", async () => {
+    const store = new KeibaPracticeStore(fakeDoState());
+    const rWithoutPayout = makeRace({
+      raceId: "2026-08-01-園田-11",
+      officialResult: {
+        top3: [1, 2, 3],
+        trioCombination: "1-2-3",
+        trioOdds: null,
+        trioPayoutPer100: null,
+        winPayoutPer100: null,
+      },
+    });
+    store.importRaces([rWithoutPayout]);
+
+    const checkRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raceId: "2026-08-01-園田-11",
+          predictor: "poire_chat",
+          axis: 1,
+          partners: [2, 3, 4, 5],
+          classifications: {},
+          excludeReasons: {},
+          confidence: 4,
+        }),
+      }),
+    );
+    expect(checkRes.status).toBe(200);
+    const checkBefore = (await checkRes.json()) as {
+      evaluation: { isHit: boolean; payoutYen: number };
+    };
+    expect(checkBefore.evaluation.isHit).toBe(true);
+    expect(checkBefore.evaluation.payoutYen).toBe(0);
+
+    // 払戻データありで再インポート -> 既存履歴も自動更新
+    const rWithPayout = makeRace({
+      raceId: "2026-08-01-園田-11",
+      officialResult: {
+        top3: [1, 2, 3],
+        trioCombination: "1-2-3",
+        trioOdds: 24.0,
+        trioPayoutPer100: 2400,
+        winPayoutPer100: 310,
+      },
+    });
+    const reimport = store.importRaces([rWithPayout]);
+    expect(reimport.historyUpdated).toBe(1);
+
+    const statsRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/stats?predictor=poire_chat"),
+    );
+    const stats = (await statsRes.json()) as KeibaPracticeStatsResponse;
+    expect(stats.overall.totalStakeYen).toBe(600);
+    expect(stats.overall.totalPayoutYen).toBe(2400);
+    expect(stats.overall.roi).toBeCloseTo(4.0);
+
+    // 確定済みレースを再checkすると lockedResult にも反映済みであること
+    const lockedRes = await store.route(
+      new Request("http://localhost/api/keiba/practice/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raceId: "2026-08-01-園田-11",
+          predictor: "poire_chat",
+          axis: 1,
+          partners: [2, 3, 4, 5],
+          classifications: {},
+          excludeReasons: {},
+          confidence: 4,
+        }),
+      }),
+    );
+    expect(lockedRes.status).toBe(409);
+    const lockedJson = (await lockedRes.json()) as {
+      lockedResult: {
+        officialResult: { trioPayoutPer100: number | null };
+        evaluation: { payoutYen: number; roi: number | null };
+      };
+    };
+    expect(lockedJson.lockedResult.officialResult.trioPayoutPer100).toBe(2400);
+    expect(lockedJson.lockedResult.evaluation.payoutYen).toBe(2400);
+    expect(lockedJson.lockedResult.evaluation.roi).toBeCloseTo(4.0);
   });
 });

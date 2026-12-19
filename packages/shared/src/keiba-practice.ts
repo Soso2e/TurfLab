@@ -133,6 +133,17 @@ export interface KeibaPracticePreRaceHorse {
   popularity?: number | null;
 }
 
+export interface KeibaDataCompleteness {
+  hasPriorRuns: boolean;
+  priorRunHorseCount: number;
+  priorRunCoverage: number;
+  runningStyleKnownCount: number;
+  isMaidenOrNewcomer: boolean;
+  sufficient: boolean;
+  level: "full" | "partial" | "minimal";
+  reason: string | null;
+}
+
 export interface KeibaPracticePreRaceInfo {
   raceId: string;
   date: string;
@@ -147,6 +158,7 @@ export interface KeibaPracticePreRaceInfo {
   fieldSize: number;
   split: PracticeSplit;
   oddsIncluded: boolean;
+  dataCompleteness: KeibaDataCompleteness;
   horses: KeibaPracticePreRaceHorse[];
 }
 
@@ -340,6 +352,57 @@ export function estimateRunningStyleFromCorners(
 }
 
 /**
+ * レースの出馬情報量（過去走・脚質データの充足度）を評価する。
+ * リーク防止のためレース前情報（raceName / horses[].priorRuns / estimatedRunningStyle）のみを参照する。
+ */
+export function assessKeibaRaceDataCompleteness(
+  race: {
+    raceName: string;
+    horses: readonly { priorRuns: readonly unknown[]; estimatedRunningStyle: KeibaRunningStyle }[];
+  },
+): KeibaDataCompleteness {
+  const totalHorses = race.horses.length;
+  const priorRunHorseCount = race.horses.filter((h) => h.priorRuns.length > 0).length;
+  const priorRunCoverage =
+    totalHorses > 0 ? Number((priorRunHorseCount / totalHorses).toFixed(3)) : 0;
+  const runningStyleKnownCount = race.horses.filter(
+    (h) => h.estimatedRunningStyle !== "不明",
+  ).length;
+  const isMaidenOrNewcomer = race.raceName.includes("新馬");
+  const hasPriorRuns = priorRunHorseCount > 0;
+  const sufficient = !isMaidenOrNewcomer && hasPriorRuns && priorRunCoverage >= 0.5;
+
+  let level: KeibaDataCompleteness["level"];
+  let reason: string | null = null;
+  if (isMaidenOrNewcomer) {
+    level = "minimal";
+    reason = "新馬戦のため過去走材料が不足しています";
+  } else if (!hasPriorRuns) {
+    level = "minimal";
+    reason = "全馬の過去走データがありません";
+  } else if (priorRunCoverage < 0.5) {
+    level = "minimal";
+    reason = "過去走データがある馬が半数未満です";
+  } else if (priorRunCoverage < 0.8) {
+    level = "partial";
+    reason = "一部に過去走データがない馬が含まれます";
+  } else {
+    level = "full";
+  }
+
+  return {
+    hasPriorRuns,
+    priorRunHorseCount,
+    priorRunCoverage,
+    runningStyleKnownCount,
+    isMaidenOrNewcomer,
+    sufficient,
+    level,
+    reason,
+  };
+}
+
+/**
  * リーク防止済み出馬表を生成する。
  * 着順・タイム・上がり3F・通過順・払戻・確定オッズ・人気を厳格に除外する。
  */
@@ -362,6 +425,7 @@ export function buildKeibaPreRaceInfo(
     fieldSize: record.fieldSize,
     split: record.split,
     oddsIncluded: includeOdds,
+    dataCompleteness: assessKeibaRaceDataCompleteness(record),
     horses: [...record.horses]
       .sort((a, b) => a.horseNumber - b.horseNumber)
       .map((h) => ({

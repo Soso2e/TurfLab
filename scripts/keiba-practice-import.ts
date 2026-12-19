@@ -8,10 +8,15 @@
  * Usage:
  *   npx tsx scripts/keiba-practice-import.ts [--data-home <dir>] [--origin http://127.0.0.1:8787] [--dry-run]
  */
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { createInterface } from "node:readline";
+import { parseArgs, promisify } from "node:util";
 import {
+  assessKeibaRaceDataCompleteness,
   estimateRunningStyleFromCorners,
   isKeibaPracticeTrack,
   type KeibaPracticeHorseRecord,
@@ -19,7 +24,10 @@ import {
   type KeibaPriorRunSummary,
 } from "../packages/shared/src/keiba-practice";
 import { assignChronologicalSplits } from "../packages/shared/src/practice-core";
+import { zipTar } from "./nar-csv-import";
 import { parseCsv } from "./nar-csv-stats";
+
+const runExec = promisify(execFile);
 
 interface ManifestEntry {
   sha256: string;
@@ -124,7 +132,7 @@ export function parseCornerPositions(raw: string | undefined): Map<number, numbe
   const cleaned = raw.trim();
   if (!cleaned) return result;
 
-  // "(4,9)" のような併走グループは同じ順位、それ以外は "-" 区切りで順位を進める
+  // "(4,9)" のような併走グループは同じ順位、それ以外は "-", ",", "=" 区切りで順位を進める
   const tokens: string[] = [];
   let current = "";
   let inParen = false;
@@ -135,7 +143,7 @@ export function parseCornerPositions(raw: string | undefined): Map<number, numbe
     } else if (ch === ")") {
       inParen = false;
       current += ch;
-    } else if (ch === "-" && !inParen) {
+    } else if ((ch === "-" || ch === "," || ch === "=") && !inParen) {
       if (current) tokens.push(current);
       current = "";
     } else {
@@ -159,11 +167,121 @@ export function parseCornerPositions(raw: string | undefined): Map<number, numbe
   return result;
 }
 
+export interface ArchiveOddsIndex {
+  winOddsByRace: Map<string, Map<number, number>>;
+  trioOddsByRace: Map<string, number>;
+}
+
+/**
+ * NARオッズCSVの1行を解析し、対象レースの単勝オッズ・的中三連複オッズを蓄積する。
+ */
+export function collectNarOddsLine(
+  line: string,
+  targetTrioCombos: ReadonlyMap<string, string>,
+  index: ArchiveOddsIndex,
+): void {
+  if (!line) return;
+  const cols = line.split(",");
+  if (cols.length < 8) return;
+  const track = cols[0]?.trim();
+  if (!track || !isKeibaPracticeTrack(track)) return;
+  const ticket = cols[3]?.trim();
+  if (ticket !== "単勝" && ticket !== "３連複" && ticket !== "3連複") return;
+
+  const date = formatYmd(cols[1] ?? "");
+  const raceNumber = parsePositiveInt(cols[2]);
+  if (!date || !raceNumber) return;
+  const raceKey = `${date}|${track}|${raceNumber}`;
+  const targetCombo = targetTrioCombos.get(raceKey);
+  if (!targetCombo) return;
+
+  const odds = parsePositiveFloat(cols[7]);
+  if (odds == null) return;
+
+  if (ticket === "単勝") {
+    const horseNo = parsePositiveInt(cols[4]);
+    if (horseNo == null) return;
+    let map = index.winOddsByRace.get(raceKey);
+    if (!map) {
+      map = new Map<number, number>();
+      index.winOddsByRace.set(raceKey, map);
+    }
+    map.set(horseNo, odds);
+  } else {
+    const n1 = parsePositiveInt(cols[4]);
+    const n2 = parsePositiveInt(cols[5]);
+    const n3 = parsePositiveInt(cols[6]);
+    if (n1 == null || n2 == null || n3 == null) return;
+    const combo = [n1, n2, n3].sort((a, b) => a - b).join("-");
+    if (combo === targetCombo) {
+      index.trioOddsByRace.set(raceKey, odds);
+    }
+  }
+}
+
+async function readOddsCsvFile(
+  filePath: string,
+  targetTrioCombos: ReadonlyMap<string, string>,
+  index: ArchiveOddsIndex,
+): Promise<void> {
+  const rl = createInterface({
+    input: createReadStream(filePath, { encoding: "utf8" }),
+    crlfDelay: Infinity,
+  });
+  let isFirst = true;
+  for await (const rawLine of rl) {
+    const line = isFirst ? rawLine.replace(/^\uFEFF/, "") : rawLine;
+    if (isFirst) {
+      isFirst = false;
+      if (!line.includes("賭式") && !line.includes("オッズ")) break;
+      continue;
+    }
+    collectNarOddsLine(line, targetTrioCombos, index);
+  }
+}
+
+async function loadArchiveOdds(
+  narArchiveDir: string,
+  targetTrioCombos: ReadonlyMap<string, string>,
+): Promise<ArchiveOddsIndex> {
+  const index: ArchiveOddsIndex = {
+    winOddsByRace: new Map(),
+    trioOddsByRace: new Map(),
+  };
+  let entries: string[];
+  try {
+    entries = await readdir(narArchiveDir);
+  } catch {
+    return index;
+  }
+
+  const zipFiles = entries.filter((f) => /_odds\.zip$/i.test(f)).sort();
+  for (const zipName of zipFiles) {
+    const tmp = await mkdtemp(path.join(tmpdir(), "keiba-practice-odds-"));
+    try {
+      await runExec(zipTar(), ["-xf", path.join(narArchiveDir, zipName), "-C", tmp]);
+      const inner = (await readdir(tmp)).filter((f) => /\.csv$/i.test(f)).sort();
+      for (const csvName of inner) {
+        await readOddsCsvFile(path.join(tmp, csvName), targetTrioCombos, index);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  const plainCsvs = entries.filter((f) => /_odds\.csv$/i.test(f)).sort();
+  for (const csvName of plainCsvs) {
+    await readOddsCsvFile(path.join(narArchiveDir, csvName), targetTrioCombos, index);
+  }
+  return index;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       "data-home": { type: "string" },
       "nar-csv-dir": { type: "string" },
+      "nar-archive-dir": { type: "string" },
       origin: { type: "string", default: "http://127.0.0.1:8787" },
       "remote-core": { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
@@ -177,6 +295,8 @@ async function main() {
     path.join(process.env.LOCALAPPDATA ?? process.cwd(), "TurfLab");
   const narCsvDir =
     values["nar-csv-dir"] ?? path.join(dataHome, "local-predictions", "nar-csv");
+  const narArchiveDir =
+    values["nar-archive-dir"] ?? path.join(dataHome, "local-predictions", "nar-archive");
   const coreOrigin = assertImportOrigin(
     values.origin!,
     values["remote-core"] === true || process.env.TURFLAB_REMOTE_CORE === "1",
@@ -395,6 +515,16 @@ async function main() {
     eligibleRaw.map((r) => ({ id: `${r.date}-${r.track}-${r.raceNumber}`, date: r.date })),
   );
 
+  const targetTrioCombos = new Map<string, string>();
+  for (const race of eligibleRaw) {
+    const f1 = race.horses.find((h) => h.finishPosition === 1)!;
+    const f2 = race.horses.find((h) => h.finishPosition === 2)!;
+    const f3 = race.horses.find((h) => h.finishPosition === 3)!;
+    const combo = [f1.horseNumber, f2.horseNumber, f3.horseNumber].sort((a, b) => a - b).join("-");
+    targetTrioCombos.set(race.raceKey, combo);
+  }
+  const oddsIndex = await loadArchiveOdds(narArchiveDir, targetTrioCombos);
+
   const records: KeibaPracticeRaceRecord[] = eligibleRaw.map((race) => {
     const raceId = `${race.date}-${race.track}-${race.raceNumber}`;
     const f1 = race.horses.find((h) => h.finishPosition === 1)!;
@@ -402,6 +532,11 @@ async function main() {
     const f3 = race.horses.find((h) => h.finishPosition === 3)!;
     const top3: [number, number, number] = [f1.horseNumber, f2.horseNumber, f3.horseNumber];
     const trioCombination = [...top3].sort((a, b) => a - b).join("-");
+    const raceWinOdds = oddsIndex.winOddsByRace.get(race.raceKey);
+    const trioOdds = oddsIndex.trioOddsByRace.get(race.raceKey) ?? null;
+    const trioPayoutPer100 = trioOdds != null ? Math.round(trioOdds * 100) : null;
+    const firstWinOdds = raceWinOdds?.get(f1.horseNumber) ?? null;
+    const winPayoutPer100 = firstWinOdds != null ? Math.round(firstWinOdds * 100) : null;
 
     const horses: KeibaPracticeHorseRecord[] = race.horses
       .slice()
@@ -442,7 +577,7 @@ async function main() {
           margin: h.margin,
           last3f: h.last3f,
           popularity: h.popularity,
-          winOdds: null,
+          winOdds: raceWinOdds?.get(h.horseNumber) ?? null,
         };
       });
 
@@ -463,9 +598,9 @@ async function main() {
       officialResult: {
         top3,
         trioCombination,
-        trioOdds: null,
-        trioPayoutPer100: null,
-        winPayoutPer100: null,
+        trioOdds,
+        trioPayoutPer100,
+        winPayoutPer100,
       },
     };
   });
@@ -475,16 +610,43 @@ async function main() {
   if (values["dry-run"]) {
     const byTrack: Record<string, number> = {};
     const bySplit: Record<string, number> = {};
+    const completenessLevels: Record<string, number> = {};
+    const styleCounts: Record<string, number> = {};
+    let withTrioPayout = 0;
+    let withWinPayout = 0;
     for (const r of records) {
       byTrack[r.track] = (byTrack[r.track] ?? 0) + 1;
       bySplit[r.split] = (bySplit[r.split] ?? 0) + 1;
+      if (r.officialResult.trioPayoutPer100 != null) withTrioPayout++;
+      if (r.officialResult.winPayoutPer100 != null) withWinPayout++;
+      const comp = assessKeibaRaceDataCompleteness(r);
+      completenessLevels[comp.level] = (completenessLevels[comp.level] ?? 0) + 1;
+      for (const h of r.horses) {
+        styleCounts[h.estimatedRunningStyle] = (styleCounts[h.estimatedRunningStyle] ?? 0) + 1;
+      }
     }
-    console.log(JSON.stringify({ dryRun: true, totalEligible: records.length, byTrack, bySplit }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          dryRun: true,
+          totalEligible: records.length,
+          withTrioPayout,
+          withWinPayout,
+          byTrack,
+          bySplit,
+          completenessLevels,
+          styleCounts,
+        },
+        null,
+        2,
+      ),
+    );
     return;
   }
 
   let totalImported = 0;
   let totalSkipped = 0;
+  let totalHistoryUpdated = 0;
   for (let i = 0; i < records.length; i += batchSize) {
     const chunk = records.slice(i, i + batchSize);
     const res = await fetch(`${coreOrigin}/api/keiba/practice/import`, {
@@ -500,12 +662,28 @@ async function main() {
     if (!res.ok) {
       throw new Error(`Import failed (${res.status}): ${await res.text()}`);
     }
-    const json = (await res.json()) as { imported: number; skipped: number };
+    const json = (await res.json()) as {
+      imported: number;
+      skipped: number;
+      historyUpdated?: number;
+    };
     totalImported += json.imported;
     totalSkipped += json.skipped;
+    totalHistoryUpdated += json.historyUpdated ?? 0;
   }
 
-  console.log(JSON.stringify({ totalEligible: records.length, imported: totalImported, skipped: totalSkipped }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        totalEligible: records.length,
+        imported: totalImported,
+        skipped: totalSkipped,
+        historyUpdated: totalHistoryUpdated,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 const isMain =
