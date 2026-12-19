@@ -1,8 +1,11 @@
 import {
   assessKeibaRaceDataCompleteness,
   buildKeibaPreRaceInfo,
+  computeKeibaSameDayTendency,
   evaluateKeibaPractice,
+  isKeibaFinalRace,
   isKeibaPracticeTrack,
+  isKeibaTrainingExcluded,
   KEIBA_PRACTICE_TRACKS,
   matchesKeibaPracticeFilter,
   parseKeibaPracticeCheckRequest,
@@ -14,6 +17,7 @@ import {
   type KeibaPracticeHistoryEntry,
   type KeibaPracticeRaceRecord,
   type KeibaPracticeTrack,
+  type KeibaSameDayTendency,
 } from "../../../packages/shared/src/keiba-practice";
 import {
   PRACTICE_SPLITS,
@@ -96,7 +100,23 @@ export class KeibaPracticeStore {
     this.initialized = true;
   }
 
+  private computeSameDayTendencyForRace(record: KeibaPracticeRaceRecord): KeibaSameDayTendency {
+    const priorRows = this.sql
+      .exec<{ body: string }>(
+        `SELECT body FROM keiba_practice_races
+         WHERE date = ? AND track = ? AND race_number < ?
+         ORDER BY race_number ASC`,
+        record.date,
+        record.track,
+        record.raceNumber,
+      )
+      .toArray();
+    const priorRaces = priorRows.map((row) => JSON.parse(row.body) as KeibaPracticeRaceRecord);
+    return computeKeibaSameDayTendency(priorRaces);
+  }
+
   private recalculateHistoryForRace(record: KeibaPracticeRaceRecord): number {
+    const sameDayTendency = this.computeSameDayTendencyForRace(record);
     const historyRows = this.sql
       .exec<{
         id: number;
@@ -130,6 +150,9 @@ export class KeibaPracticeStore {
         classifications: prevBody?.answer?.classifications ?? {},
         excludeReasons: prevBody?.answer?.excludeReasons ?? {},
         confidence: row.confidence,
+        ...(prevBody?.tendencyAlignment?.userTendencyRead
+          ? { tendencyRead: prevBody.tendencyAlignment.userTendencyRead }
+          : {}),
         memo: prevBody?.answer?.memo ?? undefined,
       };
       let nextResult: KeibaPracticeCheckResult;
@@ -137,6 +160,7 @@ export class KeibaPracticeStore {
         nextResult = evaluateKeibaPractice(record, req, {
           isFirstAttempt: row.is_first_attempt === 1,
           checkedAt: row.checked_at,
+          sameDayTendency,
         });
       } catch {
         continue;
@@ -325,6 +349,10 @@ export class KeibaPracticeStore {
     const unseenOnly = url.searchParams.get("unseenOnly") !== "false";
     const includeOdds = url.searchParams.get("includeOdds") === "true";
     const includeIncomplete = url.searchParams.get("includeIncomplete") === "true";
+    const rawFinalMode = url.searchParams.get("finalRaceMode")?.trim();
+    const finalRaceMode: "all" | "exclude" | "only" =
+      rawFinalMode === "exclude" || rawFinalMode === "only" ? rawFinalMode : "all";
+    const excludeTrainingExcluded = url.searchParams.get("excludeTrainingExcluded") !== "false";
 
     const sqlConditions: string[] = [];
     const sqlParams: (string | number)[] = [];
@@ -370,6 +398,8 @@ export class KeibaPracticeStore {
       split: splitParam,
       distanceBand: distanceBand || undefined,
       fieldSizeBand: fieldSizeBand || undefined,
+      finalRaceMode,
+      excludeTrainingExcluded,
       excludeIds,
     };
 
@@ -394,8 +424,9 @@ export class KeibaPracticeStore {
       return json({ error: msg }, 404);
     }
     const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    const sameDayTendency = this.computeSameDayTendencyForRace(picked);
     return json({
-      race: buildKeibaPreRaceInfo(picked, { includeOdds }),
+      race: buildKeibaPreRaceInfo(picked, { includeOdds, sameDayTendency }),
       poolCount: candidates.length,
     });
   }
@@ -444,9 +475,10 @@ export class KeibaPracticeStore {
     }
 
     const record = JSON.parse(raceRow.body) as KeibaPracticeRaceRecord;
+    const sameDayTendency = this.computeSameDayTendencyForRace(record);
     let result: ReturnType<typeof evaluateKeibaPractice>;
     try {
-      result = evaluateKeibaPractice(record, parsed, { isFirstAttempt: true });
+      result = evaluateKeibaPractice(record, parsed, { isFirstAttempt: true, sameDayTendency });
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
@@ -547,6 +579,7 @@ export class KeibaPracticeStore {
       net_yen: number;
       miss_reasons: string;
       baselines_json: string;
+      body: string;
     };
 
     const whereClause = predictor ? "WHERE predictor = ?" : "";
@@ -557,7 +590,7 @@ export class KeibaPracticeStore {
                 predictor, confidence, is_first_attempt, checked_at,
                 axis, partners_json, axis_in_top3, partners_in_top3_count,
                 partners_captured_top2, excluded_in_top3_count, is_hit,
-                stake_yen, payout_yen, net_yen, miss_reasons, baselines_json
+                stake_yen, payout_yen, net_yen, miss_reasons, baselines_json, body
          FROM keiba_practice_history
          ${whereClause}
          ORDER BY checked_at DESC, id DESC`,
@@ -565,33 +598,50 @@ export class KeibaPracticeStore {
       )
       .toArray();
 
-    const entries: KeibaPracticeHistoryEntry[] = rows.map((r) => ({
-      id: r.id,
-      raceId: r.race_id,
-      date: r.date,
-      track: r.track as KeibaPracticeTrack,
-      raceNumber: r.race_number,
-      raceName: r.race_name,
-      distanceM: r.distance_m,
-      fieldSize: r.field_size,
-      split: r.split as PracticeSplit,
-      predictor: r.predictor,
-      confidence: r.confidence,
-      isFirstAttempt: r.is_first_attempt === 1,
-      checkedAt: r.checked_at,
-      axis: r.axis,
-      partners: JSON.parse(r.partners_json) as number[],
-      axisInTop3: r.axis_in_top3 === 1,
-      partnersInTop3Count: r.partners_in_top3_count,
-      partnersCapturedTop2: r.partners_captured_top2 === 1,
-      excludedInTop3Count: r.excluded_in_top3_count,
-      isHit: r.is_hit === 1,
-      stakeYen: r.stake_yen,
-      payoutYen: r.payout_yen,
-      netYen: r.net_yen,
-      missReasonTags: JSON.parse(r.miss_reasons) as PracticeTag[],
-      baselines: JSON.parse(r.baselines_json) as KeibaBaselineEval[],
-    }));
+    const entries: KeibaPracticeHistoryEntry[] = rows.map((r) => {
+      let parsedBody: Partial<KeibaPracticeCheckResult> | null = null;
+      try {
+        parsedBody = JSON.parse(r.body) as Partial<KeibaPracticeCheckResult>;
+      } catch {
+        parsedBody = null;
+      }
+      return {
+        id: r.id,
+        raceId: r.race_id,
+        date: r.date,
+        track: r.track as KeibaPracticeTrack,
+        raceNumber: r.race_number,
+        raceName: r.race_name,
+        distanceM: r.distance_m,
+        fieldSize: r.field_size,
+        weather: parsedBody?.weather ?? null,
+        going: parsedBody?.going ?? null,
+        isFinalRace: parsedBody?.isFinalRace ?? isKeibaFinalRace(r.race_name),
+        excludeFromTraining:
+          parsedBody?.excludeFromTraining ??
+          (parsedBody?.officialResult
+            ? isKeibaTrainingExcluded({ officialResult: parsedBody.officialResult })
+            : false),
+        split: r.split as PracticeSplit,
+        predictor: r.predictor,
+        confidence: r.confidence,
+        isFirstAttempt: r.is_first_attempt === 1,
+        checkedAt: r.checked_at,
+        axis: r.axis,
+        partners: JSON.parse(r.partners_json) as number[],
+        axisInTop3: r.axis_in_top3 === 1,
+        partnersInTop3Count: r.partners_in_top3_count,
+        partnersCapturedTop2: r.partners_captured_top2 === 1,
+        excludedInTop3Count: r.excluded_in_top3_count,
+        isHit: r.is_hit === 1,
+        stakeYen: r.stake_yen,
+        payoutYen: r.payout_yen,
+        netYen: r.net_yen,
+        missReasonTags: JSON.parse(r.miss_reasons) as PracticeTag[],
+        baselines: JSON.parse(r.baselines_json) as KeibaBaselineEval[],
+        tendencyAlignment: parsedBody?.tendencyAlignment ?? null,
+      };
+    });
 
     return json(summarizeKeibaPracticeHistory(entries, { predictor, split, availablePredictors }));
   }
