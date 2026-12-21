@@ -51,6 +51,55 @@ export const KEIBA_MISS_REASON_LABELS: Record<string, string> = {
   upset_finish: "波乱決着(1-3人気全滅)",
 };
 
+export const KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN = 11_000;
+
+export const KEIBA_TENDENCY_BIASES = ["front", "closer", "flat", "unknown"] as const;
+export type KeibaTendencyBias = (typeof KEIBA_TENDENCY_BIASES)[number];
+
+export const KEIBA_TENDENCY_BIAS_LABELS: Record<KeibaTendencyBias, string> = {
+  front: "前残り傾向",
+  closer: "差し・追込傾向",
+  flat: "フラット傾向",
+  unknown: "判定不能",
+};
+
+export type KeibaTendencyAlignmentStatus = "aligned" | "diverged" | "neutral" | "insufficient";
+
+export const KEIBA_TENDENCY_ALIGNMENT_LABELS: Record<KeibaTendencyAlignmentStatus, string> = {
+  aligned: "傾向整合",
+  diverged: "傾向逆行",
+  neutral: "傾向フラット",
+  insufficient: "比較材料不足",
+};
+
+export interface KeibaSameDayTendency {
+  priorRaceCount: number;
+  sampleTop3Count: number;
+  frontTop3Count: number;
+  closerTop3Count: number;
+  frontTop3Rate: number | null;
+  closerTop3Rate: number | null;
+  innerTop3Count: number;
+  outerTop3Count: number;
+  bias: KeibaTendencyBias;
+  label: string;
+  summary: string;
+}
+
+export interface KeibaTendencyAlignmentRecord {
+  priorRaceCount: number;
+  dayBias: KeibaTendencyBias;
+  dayBiasLabel: string;
+  raceOutcomeBias: KeibaTendencyBias;
+  raceOutcomeLabel: string;
+  alignment: KeibaTendencyAlignmentStatus;
+  alignmentLabel: string;
+  axisStyle: KeibaRunningStyle;
+  axisAligned: boolean | null;
+  userTendencyRead?: KeibaTendencyBias | null;
+  recordedAt: string;
+}
+
 export interface KeibaPriorRunSummary {
   date: string;
   track: string;
@@ -84,6 +133,7 @@ export interface KeibaPracticeHorseRecord {
   finishTime: string | null;
   margin: string | null;
   last3f: number | null;
+  corners?: number[];
   popularity: number | null;
   winOdds: number | null;
 }
@@ -102,6 +152,9 @@ export interface KeibaPracticeRaceRecord {
   fieldSize: number;
   weather?: string | null;
   going?: string | null;
+  isFinalRace?: boolean;
+  excludeFromTraining?: boolean;
+  trainingExclusionReason?: string | null;
   split: PracticeSplit;
   horses: KeibaPracticeHorseRecord[];
   officialResult: {
@@ -169,10 +222,12 @@ export interface KeibaPracticePreRaceInfo {
   fieldSize: number;
   weather: string | null;
   going: string | null;
+  isFinalRace?: boolean;
   split: PracticeSplit;
   oddsIncluded: boolean;
   dataCompleteness: KeibaDataCompleteness;
   paceProfile: KeibaPaceProfile;
+  sameDayTendency?: KeibaSameDayTendency | null;
   horses: KeibaPracticePreRaceHorse[];
 }
 
@@ -183,6 +238,8 @@ export interface KeibaPracticeFilterOptions {
   split?: PracticeSplit | "all";
   distanceBand?: "short" | "mile" | "middle";
   fieldSizeBand?: "small" | "medium" | "large";
+  finalRaceMode?: "all" | "exclude" | "only";
+  excludeTrainingExcluded?: boolean;
   excludeIds?: string[];
 }
 
@@ -194,6 +251,7 @@ export interface KeibaPracticeCheckRequest {
   classifications: Record<number, KeibaHorseRole>;
   excludeReasons: Record<number, KeibaExcludeReasonCode[]>;
   confidence: number; // 1..5
+  tendencyRead?: KeibaTendencyBias;
   memo?: string;
 }
 
@@ -220,6 +278,9 @@ export interface KeibaPracticeCheckResult {
   fieldSize: number;
   weather: string | null;
   going: string | null;
+  isFinalRace?: boolean;
+  excludeFromTraining?: boolean;
+  trainingExclusionReason?: string | null;
   split: PracticeSplit;
   predictor: string;
   confidence: number;
@@ -245,6 +306,7 @@ export interface KeibaPracticeCheckResult {
       popularity: number | null;
       winOdds: number | null;
       last3f: number | null;
+      corners?: number[];
       role: KeibaHorseRole;
       excludeReasons: KeibaExcludeReasonCode[];
     }[];
@@ -264,6 +326,7 @@ export interface KeibaPracticeCheckResult {
   };
   missReasonTags: PracticeTag[];
   baselines: KeibaBaselineEval[];
+  tendencyAlignment?: KeibaTendencyAlignmentRecord | null;
 }
 
 export interface KeibaPracticeHistoryEntry {
@@ -277,6 +340,8 @@ export interface KeibaPracticeHistoryEntry {
   fieldSize: number;
   weather?: string | null;
   going?: string | null;
+  isFinalRace?: boolean;
+  excludeFromTraining?: boolean;
   split: PracticeSplit;
   predictor: string;
   confidence: number;
@@ -294,6 +359,7 @@ export interface KeibaPracticeHistoryEntry {
   netYen: number;
   missReasonTags: PracticeTag[];
   baselines: KeibaBaselineEval[];
+  tendencyAlignment?: KeibaTendencyAlignmentRecord | null;
 }
 
 export interface KeibaPracticeStatsBucket extends PracticeStatsBucketCore {
@@ -339,12 +405,185 @@ export interface KeibaPracticeStatsResponse {
   byDistanceBand: KeibaPracticeStatsBucket[];
   byFieldSizeBand: KeibaPracticeStatsBucket[];
   byConfidence: KeibaPracticeStatsBucket[];
+  byFinalRace?: KeibaPracticeStatsBucket[];
+  byTrainingExclusion?: KeibaPracticeStatsBucket[];
+  byTendencyAlignment?: KeibaPracticeStatsBucket[];
   missReasonCounts: { code: string; label: string; count: number }[];
   recentHistory: KeibaPracticeHistoryEntry[];
 }
 
 export function isKeibaPracticeTrack(track: string): track is KeibaPracticeTrack {
   return (KEIBA_PRACTICE_TRACKS as readonly string[]).includes(track);
+}
+
+export function parseCornerOrder(raw: string | null | undefined): number[] {
+  if (!raw) return [];
+  return raw
+    .normalize("NFKC")
+    .split(/[-ー−]/)
+    .map((part) => Number(part.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 18);
+}
+
+export function isKeibaFinalRace(
+  raceName: string | null | undefined,
+  raceClass?: string | null,
+): boolean {
+  return (raceName ?? "").includes("ファイナル") || (raceClass ?? "").includes("ファイナル");
+}
+
+export function isKeibaTrainingExcluded(record: {
+  officialResult?: { trioPayoutPer100?: number | null } | null;
+  excludeFromTraining?: boolean;
+}): boolean {
+  if (record.excludeFromTraining === true) return true;
+  const payout = record.officialResult?.trioPayoutPer100;
+  return payout != null && payout > KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN;
+}
+
+function classifyRunnerPositionForTendency(
+  horse: Pick<KeibaPracticeHorseRecord, "corners" | "estimatedRunningStyle">,
+  fieldSize: number,
+): "front" | "closer" | "unknown" {
+  const corners = (horse.corners ?? []).filter((c) => Number.isFinite(c) && c >= 1 && c <= fieldSize);
+  if (corners.length > 0 && fieldSize > 1) {
+    const avg = corners.reduce((sum, c) => sum + c, 0) / corners.length;
+    const ratio = (avg - 1) / (fieldSize - 1);
+    return ratio <= 0.42 ? "front" : "closer";
+  }
+  if (horse.estimatedRunningStyle === "逃げ" || horse.estimatedRunningStyle === "先行") return "front";
+  if (horse.estimatedRunningStyle === "差し" || horse.estimatedRunningStyle === "追込") return "closer";
+  return "unknown";
+}
+
+/**
+ * 同日・同場の確定済み前レース群から当日の傾向を算出する（当該レース以降は絶対に渡さない）。
+ */
+export function computeKeibaSameDayTendency(
+  priorRaces: readonly KeibaPracticeRaceRecord[],
+): KeibaSameDayTendency {
+  let frontTop3Count = 0;
+  let closerTop3Count = 0;
+  let innerTop3Count = 0;
+  let outerTop3Count = 0;
+  let sampleTop3Count = 0;
+
+  for (const r of priorRaces) {
+    for (const h of r.horses) {
+      if (h.finishPosition == null || h.finishPosition < 1 || h.finishPosition > 3) continue;
+      sampleTop3Count++;
+      const pos = classifyRunnerPositionForTendency(h, r.fieldSize);
+      if (pos === "front") frontTop3Count++;
+      else if (pos === "closer") closerTop3Count++;
+
+      if (h.drawNumber != null) {
+        if (h.drawNumber <= 4) innerTop3Count++;
+        else outerTop3Count++;
+      }
+    }
+  }
+
+  const priorRaceCount = priorRaces.length;
+  const knownStyleCount = frontTop3Count + closerTop3Count;
+  const frontTop3Rate = computeRate(frontTop3Count, knownStyleCount);
+  const closerTop3Rate = computeRate(closerTop3Count, knownStyleCount);
+
+  let bias: KeibaTendencyBias = "flat";
+  if (priorRaceCount === 0 || knownStyleCount < 3) {
+    bias = "unknown";
+  } else if ((frontTop3Rate ?? 0) >= 0.6) {
+    bias = "front";
+  } else if ((closerTop3Rate ?? 0) >= 0.55) {
+    bias = "closer";
+  }
+
+  const label =
+    priorRaceCount === 0
+      ? "前レースデータなし"
+      : bias === "unknown"
+        ? "前レース集計中"
+        : KEIBA_TENDENCY_BIAS_LABELS[bias];
+
+  const summary =
+    priorRaceCount === 0
+      ? "当日同場の前レース実績はまだありません。"
+      : knownStyleCount === 0
+        ? `当日${priorRaceCount}R集計: 脚質/通過順データ不足`
+        : `当日${priorRaceCount}R集計: 前残り${frontTop3Count}/${knownStyleCount} (${Math.round((frontTop3Rate ?? 0) * 100)}%)・内枠${innerTop3Count}/外枠${outerTop3Count}`;
+
+  return {
+    priorRaceCount,
+    sampleTop3Count,
+    frontTop3Count,
+    closerTop3Count,
+    frontTop3Rate,
+    closerTop3Rate,
+    innerTop3Count,
+    outerTop3Count,
+    bias,
+    label,
+    summary,
+  };
+}
+
+export function evaluateKeibaTendencyAlignment(
+  record: KeibaPracticeRaceRecord,
+  sameDayTendency: KeibaSameDayTendency | null | undefined,
+  axisHorseNumber: number,
+  options?: { userTendencyRead?: KeibaTendencyBias | null; recordedAt?: string },
+): KeibaTendencyAlignmentRecord {
+  const top3Horses = record.horses.filter(
+    (h) => h.finishPosition != null && h.finishPosition >= 1 && h.finishPosition <= 3,
+  );
+  let front = 0;
+  let closer = 0;
+  for (const h of top3Horses) {
+    const pos = classifyRunnerPositionForTendency(h, record.fieldSize);
+    if (pos === "front") front++;
+    else if (pos === "closer") closer++;
+  }
+
+  let raceOutcomeBias: KeibaTendencyBias = "flat";
+  if (front + closer === 0) raceOutcomeBias = "unknown";
+  else if (front >= 2 && front > closer) raceOutcomeBias = "front";
+  else if (closer >= 2 && closer > front) raceOutcomeBias = "closer";
+
+  const dayBias = sameDayTendency?.bias ?? "unknown";
+  let alignment: KeibaTendencyAlignmentStatus;
+  if (!sameDayTendency || dayBias === "unknown" || raceOutcomeBias === "unknown") {
+    alignment = "insufficient";
+  } else if (dayBias === "flat" || raceOutcomeBias === "flat") {
+    alignment = "neutral";
+  } else if (dayBias === raceOutcomeBias) {
+    alignment = "aligned";
+  } else {
+    alignment = "diverged";
+  }
+
+  const axisHorse = record.horses.find((h) => h.horseNumber === axisHorseNumber);
+  const axisStyle: KeibaRunningStyle = axisHorse?.estimatedRunningStyle ?? "不明";
+  let axisAligned: boolean | null = null;
+  if (dayBias === "front") {
+    if (axisStyle === "逃げ" || axisStyle === "先行") axisAligned = true;
+    else if (axisStyle === "差し" || axisStyle === "追込") axisAligned = false;
+  } else if (dayBias === "closer") {
+    if (axisStyle === "差し" || axisStyle === "追込") axisAligned = true;
+    else if (axisStyle === "逃げ" || axisStyle === "先行") axisAligned = false;
+  }
+
+  return {
+    priorRaceCount: sameDayTendency?.priorRaceCount ?? 0,
+    dayBias,
+    dayBiasLabel: sameDayTendency?.label ?? KEIBA_TENDENCY_BIAS_LABELS[dayBias],
+    raceOutcomeBias,
+    raceOutcomeLabel: KEIBA_TENDENCY_BIAS_LABELS[raceOutcomeBias],
+    alignment,
+    alignmentLabel: KEIBA_TENDENCY_ALIGNMENT_LABELS[alignment],
+    axisStyle,
+    axisAligned,
+    userTendencyRead: options?.userTendencyRead ?? null,
+    recordedAt: options?.recordedAt ?? new Date().toISOString(),
+  };
 }
 
 /**
@@ -507,7 +746,7 @@ export function fillPopularityFromWinOdds<
  */
 export function buildKeibaPreRaceInfo(
   record: KeibaPracticeRaceRecord,
-  options?: { includeOdds?: boolean },
+  options?: { includeOdds?: boolean; sameDayTendency?: KeibaSameDayTendency | null },
 ): KeibaPracticePreRaceInfo {
   const includeOdds = options?.includeOdds === true;
   return {
@@ -524,10 +763,12 @@ export function buildKeibaPreRaceInfo(
     fieldSize: record.fieldSize,
     weather: record.weather ?? null,
     going: record.going ?? null,
+    isFinalRace: record.isFinalRace ?? isKeibaFinalRace(record.raceName, record.raceClass),
     split: record.split,
     oddsIncluded: includeOdds,
     dataCompleteness: assessKeibaRaceDataCompleteness(record),
     paceProfile: computeKeibaPaceProfile(record.horses),
+    ...(options?.sameDayTendency !== undefined ? { sameDayTendency: options.sameDayTendency } : {}),
     horses: [...record.horses]
       .sort((a, b) => a.horseNumber - b.horseNumber)
       .map((h) => ({
@@ -577,7 +818,13 @@ export function getFieldSizeBandLabel(band: "small" | "medium" | "large"): strin
 }
 
 export function matchesKeibaPracticeFilter(
-  race: Pick<KeibaPracticePreRaceInfo, "raceId" | "date" | "track" | "distanceM" | "fieldSize" | "split">,
+  race: Pick<KeibaPracticePreRaceInfo, "raceId" | "date" | "track" | "distanceM" | "fieldSize" | "split"> & {
+    raceName?: string;
+    raceClass?: string | null;
+    isFinalRace?: boolean;
+    excludeFromTraining?: boolean;
+    officialResult?: { trioPayoutPer100?: number | null };
+  },
   filter: KeibaPracticeFilterOptions,
 ): boolean {
   if (filter.tracks && filter.tracks.length > 0 && !filter.tracks.includes(race.track)) return false;
@@ -586,6 +833,12 @@ export function matchesKeibaPracticeFilter(
   if (filter.split && filter.split !== "all" && race.split !== filter.split) return false;
   if (filter.distanceBand && getDistanceBand(race.distanceM) !== filter.distanceBand) return false;
   if (filter.fieldSizeBand && getFieldSizeBand(race.fieldSize) !== filter.fieldSizeBand) return false;
+  if (filter.finalRaceMode && filter.finalRaceMode !== "all") {
+    const isFinal = race.isFinalRace ?? isKeibaFinalRace(race.raceName, race.raceClass);
+    if (filter.finalRaceMode === "exclude" && isFinal) return false;
+    if (filter.finalRaceMode === "only" && !isFinal) return false;
+  }
+  if (filter.excludeTrainingExcluded && isKeibaTrainingExcluded(race)) return false;
   if (filter.excludeIds && filter.excludeIds.includes(race.raceId)) return false;
   return true;
 }
@@ -652,6 +905,12 @@ export function parseKeibaPracticeCheckRequest(body: unknown): KeibaPracticeChec
     }
   }
 
+  const tendencyRead =
+    typeof obj.tendencyRead === "string" &&
+    (KEIBA_TENDENCY_BIASES as readonly string[]).includes(obj.tendencyRead)
+      ? (obj.tendencyRead as KeibaTendencyBias)
+      : undefined;
+
   const memo = typeof obj.memo === "string" && obj.memo.trim() ? obj.memo.trim().slice(0, 500) : undefined;
 
   return {
@@ -662,6 +921,7 @@ export function parseKeibaPracticeCheckRequest(body: unknown): KeibaPracticeChec
     classifications,
     excludeReasons,
     confidence,
+    ...(tendencyRead ? { tendencyRead } : {}),
     memo,
   };
 }
@@ -754,7 +1014,7 @@ export function evaluateKeibaBaselines(
 export function evaluateKeibaPractice(
   record: KeibaPracticeRaceRecord,
   req: KeibaPracticeCheckRequest,
-  options: { isFirstAttempt: boolean; checkedAt?: string },
+  options: { isFirstAttempt: boolean; checkedAt?: string; sameDayTendency?: KeibaSameDayTendency | null },
 ): KeibaPracticeCheckResult {
   const horseNums = new Set(record.horses.map((h) => h.horseNumber));
   if (!horseNums.has(req.axis)) {
@@ -822,9 +1082,22 @@ export function evaluateKeibaPractice(
       popularity: h.popularity,
       winOdds: h.winOdds,
       last3f: h.last3f,
+      ...(h.corners && h.corners.length > 0 ? { corners: h.corners } : {}),
       role: classifications[h.horseNumber],
       excludeReasons: req.excludeReasons[h.horseNumber] ?? [],
     }));
+
+  const isFinalRace = record.isFinalRace ?? isKeibaFinalRace(record.raceName, record.raceClass);
+  const excludeFromTraining = isKeibaTrainingExcluded(record);
+  const trainingExclusionReason = excludeFromTraining
+    ? record.trainingExclusionReason ?? "trio_payout_over_11000"
+    : null;
+  const tendencyAlignment = options.sameDayTendency
+    ? evaluateKeibaTendencyAlignment(record, options.sameDayTendency, req.axis, {
+        userTendencyRead: req.tendencyRead ?? null,
+        recordedAt: checkedAt,
+      })
+    : null;
 
   return {
     raceId: record.raceId,
@@ -836,6 +1109,9 @@ export function evaluateKeibaPractice(
     fieldSize: record.fieldSize,
     weather: record.weather ?? null,
     going: record.going ?? null,
+    isFinalRace,
+    excludeFromTraining,
+    trainingExclusionReason,
     split: record.split,
     predictor: req.predictor,
     confidence: req.confidence,
@@ -870,6 +1146,7 @@ export function evaluateKeibaPractice(
     },
     missReasonTags: missTags,
     baselines: evaluateKeibaBaselines(record),
+    ...(tendencyAlignment ? { tendencyAlignment } : {}),
   };
 }
 
@@ -1024,6 +1301,48 @@ export function summarizeKeibaPracticeHistory(
     )
     .filter((b) => b.n > 0);
 
+  const byFinalRace = [
+    buildKeibaStatsBucket(
+      "normal",
+      "通常レース",
+      filtered.filter((e) => !(e.isFinalRace ?? isKeibaFinalRace(e.raceName))),
+    ),
+    buildKeibaStatsBucket(
+      "final",
+      "ファイナル(別枠)",
+      filtered.filter((e) => e.isFinalRace ?? isKeibaFinalRace(e.raceName)),
+    ),
+  ].filter((b) => b.n > 0);
+
+  const byTrainingExclusion = [
+    buildKeibaStatsBucket(
+      "included",
+      "学習対象(三連複11,000円以下)",
+      filtered.filter((e) => !e.excludeFromTraining),
+    ),
+    buildKeibaStatsBucket(
+      "excluded",
+      "学習除外(三連複11,000円超)",
+      filtered.filter((e) => Boolean(e.excludeFromTraining)),
+    ),
+  ].filter((b) => b.n > 0);
+
+  const alignmentStatuses: KeibaTendencyAlignmentStatus[] = [
+    "aligned",
+    "diverged",
+    "neutral",
+    "insufficient",
+  ];
+  const byTendencyAlignment = alignmentStatuses
+    .map((st) =>
+      buildKeibaStatsBucket(
+        st,
+        KEIBA_TENDENCY_ALIGNMENT_LABELS[st],
+        filtered.filter((e) => (e.tendencyAlignment?.alignment ?? "insufficient") === st),
+      ),
+    )
+    .filter((b) => b.n > 0);
+
   const missMap = new Map<string, { code: string; label: string; count: number }>();
   for (const e of filtered) {
     for (const tag of e.missReasonTags) {
@@ -1045,6 +1364,9 @@ export function summarizeKeibaPracticeHistory(
     byDistanceBand,
     byFieldSizeBand,
     byConfidence,
+    byFinalRace,
+    byTrainingExclusion,
+    byTendencyAlignment,
     missReasonCounts,
     recentHistory: filtered.slice(0, 50),
   };

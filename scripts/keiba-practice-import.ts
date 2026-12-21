@@ -19,7 +19,9 @@ import {
   assessKeibaRaceDataCompleteness,
   estimateRunningStyleFromCorners,
   fillPopularityFromWinOdds,
+  isKeibaFinalRace,
   isKeibaPracticeTrack,
+  KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN,
   type KeibaPracticeHorseRecord,
   type KeibaPracticeRaceRecord,
   type KeibaPriorRunSummary,
@@ -583,12 +585,19 @@ async function main() {
           finishTime: h.finishTime,
           margin: h.margin,
           last3f: h.last3f,
+          corners: race.cornerMaps
+            .map((m) => m.get(h.horseNumber))
+            .filter((pos): pos is number => pos !== undefined),
           popularity: h.popularity,
           winOdds: raceWinOdds?.get(h.horseNumber) ?? null,
         };
       });
 
     fillPopularityFromWinOdds(horses);
+
+    const isFinalRace = isKeibaFinalRace(race.raceName, race.raceClass);
+    const excludeFromTraining =
+      trioPayoutPer100 != null && trioPayoutPer100 > KEIBA_TRAINING_PAYOUT_THRESHOLD_YEN;
 
     return {
       raceId,
@@ -604,6 +613,9 @@ async function main() {
       fieldSize: race.fieldSize || horses.length,
       weather: race.weather,
       going: race.going,
+      isFinalRace,
+      excludeFromTraining,
+      trainingExclusionReason: excludeFromTraining ? "trio_payout_over_11000" : null,
       split: splitMap.get(raceId) ?? "train",
       horses,
       officialResult: {

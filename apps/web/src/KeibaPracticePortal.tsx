@@ -3,6 +3,8 @@ import {
   KEIBA_EXCLUDE_REASONS,
   KEIBA_HORSE_ROLE_LABELS,
   KEIBA_PRACTICE_TRACKS,
+  KEIBA_TENDENCY_BIAS_LABELS,
+  KEIBA_TENDENCY_BIASES,
   type KeibaExcludeReasonCode,
   type KeibaHorseRole,
   type KeibaPracticeCheckResult,
@@ -10,6 +12,7 @@ import {
   type KeibaPracticeStatsBucket,
   type KeibaPracticeStatsResponse,
   type KeibaPracticeTrack,
+  type KeibaTendencyBias,
 } from "../../../packages/shared/src/keiba-practice";
 import {
   PRACTICE_SPLIT_LABELS,
@@ -116,6 +119,8 @@ export function KeibaPracticePortal({ token }: { token: string }) {
   const [track, setTrack] = useState<string>("");
   const [distanceBand, setDistanceBand] = useState<string>("");
   const [fieldSizeBand, setFieldSizeBand] = useState<string>("");
+  const [finalRaceMode, setFinalRaceMode] = useState<"all" | "exclude" | "only">("all");
+  const [excludeTrainingExcluded, setExcludeTrainingExcluded] = useState(true);
   const [includeOdds, setIncludeOdds] = useState(false);
   const [unseenOnly, setUnseenOnly] = useState(true);
   const [predictor, setPredictor] = useState("soso");
@@ -125,6 +130,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
   const [roles, setRoles] = useState<Record<number, KeibaHorseRole>>({});
   const [excludeReasons, setExcludeReasons] = useState<Record<number, KeibaExcludeReasonCode[]>>({});
   const [confidence, setConfidence] = useState<number>(3);
+  const [tendencyRead, setTendencyRead] = useState<KeibaTendencyBias | "">("");
   const [memo, setMemo] = useState("");
 
   const [checkResult, setCheckResult] = useState<KeibaPracticeCheckResult | null>(null);
@@ -175,6 +181,8 @@ export function KeibaPracticePortal({ token }: { token: string }) {
       if (track) params.set("track", track);
       if (distanceBand) params.set("distanceBand", distanceBand);
       if (fieldSizeBand) params.set("fieldSizeBand", fieldSizeBand);
+      if (finalRaceMode !== "all") params.set("finalRaceMode", finalRaceMode);
+      params.set("excludeTrainingExcluded", String(excludeTrainingExcluded));
       params.set("predictor", predictor.trim() || "soso");
       params.set("unseenOnly", String(unseenOnly));
       params.set("includeOdds", String(includeOdds));
@@ -189,6 +197,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
       setRoles(initRoles);
       setExcludeReasons({});
       setConfidence(3);
+      setTendencyRead("");
       setMemo("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -258,6 +267,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
         classifications: roles,
         excludeReasons,
         confidence,
+        ...(tendencyRead ? { tendencyRead } : {}),
         memo: memo.trim() || undefined,
       });
       setCheckResult(res);
@@ -344,6 +354,17 @@ export function KeibaPracticePortal({ token }: { token: string }) {
             </select>
           </label>
           <label>
+            ファイナル枠
+            <select
+              value={finalRaceMode}
+              onChange={(e) => setFinalRaceMode(e.target.value as "all" | "exclude" | "only")}
+            >
+              <option value="all">すべて</option>
+              <option value="exclude">通常レースのみ</option>
+              <option value="only">ファイナル別枠のみ</option>
+            </select>
+          </label>
+          <label>
             回答者タグ
             <input
               value={predictor}
@@ -360,6 +381,14 @@ export function KeibaPracticePortal({ token }: { token: string }) {
               onChange={(e) => setUnseenOnly(e.target.checked)}
             />
             未見レースのみ出題（閲覧・回答済み除外）
+          </label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={excludeTrainingExcluded}
+              onChange={(e) => setExcludeTrainingExcluded(e.target.checked)}
+            />
+            学習除外(三連複11,000円超)を除く
           </label>
           <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <input
@@ -397,6 +426,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
                 </span>
               )}
               <span className="pill">{PRACTICE_SPLIT_LABELS[race.split]}</span>
+              {race.isFinalRace && <span className="pill">ファイナル別枠</span>}
               {!race.oddsIncluded && <span className="pill">オッズ非表示</span>}
             </div>
           </div>
@@ -410,6 +440,11 @@ export function KeibaPracticePortal({ token }: { token: string }) {
             <span className="pill">
               テンの速さ指標: {race.paceProfile.earlyPaceIndex !== null ? `${race.paceProfile.earlyPaceIndex}` : "—"}
             </span>
+            {race.sameDayTendency && (
+              <span className="pill" title={race.sameDayTendency.summary}>
+                本日の傾向: {race.sameDayTendency.label} ({race.sameDayTendency.summary})
+              </span>
+            )}
           </div>
 
           <div className="table-scroll" style={{ marginTop: "0.75rem" }}>
@@ -521,6 +556,21 @@ export function KeibaPracticePortal({ token }: { token: string }) {
                 ))}
               </select>
             </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              本日の傾向読み:
+              <select
+                value={tendencyRead}
+                disabled={Boolean(checkResult)}
+                onChange={(e) => setTendencyRead(e.target.value as KeibaTendencyBias | "")}
+              >
+                <option value="">自動/未指定</option>
+                {KEIBA_TENDENCY_BIASES.filter((b) => b !== "unknown").map((b) => (
+                  <option key={b} value={b}>
+                    {KEIBA_TENDENCY_BIAS_LABELS[b]}
+                  </option>
+                ))}
+              </select>
+            </label>
             <input
               value={memo}
               disabled={Boolean(checkResult)}
@@ -552,6 +602,10 @@ export function KeibaPracticePortal({ token }: { token: string }) {
               三連複配当: {fmtYen(checkResult.officialResult.trioPayoutPer100)} (
               {checkResult.officialResult.trioOdds ?? "—"}倍)
             </span>
+            {checkResult.isFinalRace && <span className="pill">ファイナル別枠</span>}
+            {checkResult.excludeFromTraining && (
+              <span className="pill">学習除外(三連複11,000円超)</span>
+            )}
             <span className="pill">軸3着内: {checkResult.evaluation.axisInTop3 ? "○ 成功" : "× 軸飛び"}</span>
             <span className="pill">
               相手2頭捕捉: {checkResult.evaluation.partnersCapturedTop2 ? "○ 捕捉" : `× (${checkResult.evaluation.partnersInTop3Count}頭)`}
@@ -562,6 +616,26 @@ export function KeibaPracticePortal({ token }: { token: string }) {
               {fmtYen(checkResult.evaluation.payoutYen)})
             </span>
           </div>
+
+          {checkResult.tendencyAlignment && (
+            <div className="pill-row" style={{ marginBottom: "0.75rem" }}>
+              <span className="pill">
+                本日の傾向整合記録: <strong>{checkResult.tendencyAlignment.alignmentLabel}</strong>
+              </span>
+              <span className="pill">
+                当日傾向({checkResult.tendencyAlignment.priorRaceCount}R): {checkResult.tendencyAlignment.dayBiasLabel}
+              </span>
+              <span className="pill">
+                レース決着: {checkResult.tendencyAlignment.raceOutcomeLabel}
+              </span>
+              {checkResult.tendencyAlignment.axisAligned !== null && (
+                <span className="pill">
+                  軸脚質({checkResult.tendencyAlignment.axisStyle}):{" "}
+                  {checkResult.tendencyAlignment.axisAligned ? "傾向一致" : "逆張り"}
+                </span>
+              )}
+            </div>
+          )}
 
           {checkResult.missReasonTags.length > 0 && (
             <div style={{ marginBottom: "0.75rem" }}>
@@ -625,6 +699,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
                   <th>人気</th>
                   <th>単勝オッズ</th>
                   <th>上がり3F</th>
+                  <th>通過順</th>
                   <th>あなたの分類</th>
                 </tr>
               </thead>
@@ -638,6 +713,7 @@ export function KeibaPracticePortal({ token }: { token: string }) {
                     <td>{f.popularity ?? "—"}</td>
                     <td>{f.winOdds ?? "—"}</td>
                     <td>{f.last3f ?? "—"}</td>
+                    <td>{f.corners && f.corners.length > 0 ? f.corners.join("-") : "—"}</td>
                     <td>{KEIBA_HORSE_ROLE_LABELS[f.role]}</td>
                   </tr>
                 ))}
@@ -729,6 +805,13 @@ export function KeibaPracticePortal({ token }: { token: string }) {
               <KeibaStatsBucketTable title="距離帯別" buckets={stats.byDistanceBand} />
               <KeibaStatsBucketTable title="頭数帯別" buckets={stats.byFieldSizeBand} />
               <KeibaStatsBucketTable title="自信度別" buckets={stats.byConfidence} />
+              {stats.byFinalRace && <KeibaStatsBucketTable title="ファイナル別枠" buckets={stats.byFinalRace} />}
+              {stats.byTrainingExclusion && (
+                <KeibaStatsBucketTable title="学習対象 / 除外(三連複11,000円超)" buckets={stats.byTrainingExclusion} />
+              )}
+              {stats.byTendencyAlignment && (
+                <KeibaStatsBucketTable title="本日の傾向整合別" buckets={stats.byTendencyAlignment} />
+              )}
             </>
           )}
         </div>
