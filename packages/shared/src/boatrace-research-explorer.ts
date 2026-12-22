@@ -168,9 +168,12 @@ export function researchRaces(days: ResearchDay[]) {
         prediction && Array.isArray(prediction.tickets) ? [[name, { version: prediction.version, tickets: prediction.tickets }]] : []));
       const result = race.result && { status: race.result.status, payouts: race.result.payouts, researchPayouts: race.result.researchPayouts,
         refundBoats: race.result.refundBoats, special: race.result.special };
+      const trifectaFull = race.freeze?.trifectaFull && Object.keys(race.freeze.trifectaFull).length > 0
+        ? race.freeze.trifectaFull
+        : undefined;
       return { id: race.id, number: race.number, cutoff: race.cutoff, groups, frozenAt: frozen?.frozenAt,
         metrics: { wind: wind ?? null, wave: wave ?? null, sigma: features.sigma, exhibition: t ?? null },
-        predictions, result };
+        predictions, result, ...(trifectaFull ? { trifectaFull } : {}) };
     });
   });
 }
