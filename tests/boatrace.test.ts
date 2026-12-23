@@ -991,12 +991,55 @@ describe("研究スタジオ拡張（新規集計軸・前半後半・買い方�
 
       const studioRes = await collector.route(new Request(`http://localhost/api/boatrace/research-day?date=${date}&view=studio`));
       expect(studioRes.status).toBe(200);
-      const studioBody = await studioRes.json() as { races: { groups: { weather: string; wind: string; wave: string }; metrics: { wind: number | null; wave: number | null } }[] };
+      const studioBody = await studioRes.json() as { races: { groups: { weather: string; wind: string; wave: string }; metrics: { wind: number | null; wave: number | null }; trifectaFull?: Record<string, number> }[] };
       // researchRaces の締切前気象には result.weather をリークさせない
       expect(studioBody.races[0].groups).toMatchObject({ weather: "未取得", wind: "未取得", wave: "未取得" });
       expect(studioBody.races[0].metrics).toMatchObject({ wind: null, wave: null });
+      expect(studioBody.races[0].trifectaFull).toBeUndefined();
     } finally {
       database.close();
     }
+  });
+
+  it("research-day?view=studio は freeze.trifectaFull を露出する", async () => {
+    const { researchRaces } = await import("../packages/shared/src/boatrace-research-explorer");
+    const date = "2026-12-20";
+    const cutoff = `${date}T15:00:00+09:00`;
+    const sampleTrifectaFull: Record<string, number> = { "1-2-3": 5.4, "2-1-3": 14.2, "6-5-4": 654 };
+    const race: BoatRecord = {
+      id: `${date}-12-1`,
+      date,
+      venue: "12",
+      venueName: "住之江",
+      number: 1,
+      cutoff,
+      program: { url: officialUrl("raceindex", date, "12", 1), fetchedAt: `${date}T09:00:00+09:00` },
+      entries: [1, 2, 3, 4, 5, 6].map((boat) => ({ boat, name: `選手${boat}`, grade_original: "A1" })),
+      freeze: {
+        version: "trifecta-two-v1",
+        frozenAt: `${date}T14:58:00+09:00`,
+        cutoff,
+        program: { url: officialUrl("raceindex", date, "12", 1), fetchedAt: `${date}T09:00:00+09:00` },
+        stakePerTicket: 100,
+        entries: [1, 2, 3, 4, 5, 6].map((boat) => ({
+          boat, name: `選手${boat}`, grade_original: "A1", grade_adjusted: "A1",
+          exhibitionF: false, exhibitionST: ".15", exhibitionCourse: boat, exhibitionSeconds: 6.7 + boat * 0.01,
+        })),
+        evidence: {
+          exacta: { url: officialUrl("odds2tf", date, "12", 1), fetchedAt: `${date}T14:58:00+09:00` },
+          trifecta: { url: officialUrl("odds3t", date, "12", 1), fetchedAt: `${date}T14:58:00+09:00` },
+          exhibition: null,
+        },
+        updatedAt: { exacta: `${date}T14:57:00+09:00`, trifecta: `${date}T14:57:00+09:00` },
+        exacta: [{ combination: "1-2", odds: 2.5 }],
+        plans: {
+          adjusted: { second: 2, candidates: [{ combination: "1-2-3", odds: 5.4 }], tickets: [{ combination: "1-2-3", odds: 5.4 }] },
+          control: { second: 2, candidates: [{ combination: "1-2-3", odds: 5.4 }], tickets: [{ combination: "1-2-3", odds: 5.4 }] },
+        },
+        trifectaFull: sampleTrifectaFull,
+      },
+    };
+    const [out] = researchRaces([{ date, records: [race], shadowPredictions: [], grades: { "12": "一般" }, observations: [] }]);
+    expect(out.trifectaFull).toEqual(sampleTrifectaFull);
   });
 });
