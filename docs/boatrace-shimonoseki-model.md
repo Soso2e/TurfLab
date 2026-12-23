@@ -4,6 +4,7 @@ PR #204（4要素ベースライン）を土台に、`TurfLab-data/boatrace-rese
 
 - **スクリプト**: `scripts/boatrace-kb/eval_shimonoseki_model.py`
 - **結果JSON**: `TurfLab-data/boatrace-research/kb-research/reports/shimonoseki_model_study.json`
+- **補足・自由探索レポート**: [boatrace-shimonoseki-exploratory-study.md](boatrace-shimonoseki-exploratory-study.md)（条件分岐・交互作用・非線形・決まり手・展示F×枠の探索と検証分離）
 - **制約**: 本番モデル重みの自動変更・実購入は一切行っていない。
 
 ---
