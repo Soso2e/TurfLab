@@ -1,0 +1,850 @@
+import type { Row } from "./domain";
+
+export const PREDICTION_RULES_DOC_PATH = "docs/prediction-rules.md";
+export const PREDICTION_SYSTEM_PROMPT_DOC_PATH = "docs/prediction-system-prompt.md";
+
+/** 三連複払戻（100円あたり）がこの金額を超えたら学習除外する。 */
+export const TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN = 11_000;
+
+/** モデル重み変更の提案に必要な未使用レース数の下限。 */
+export const MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES = 30;
+
+/** 予想AI専用窓口のデフォルトモデル優先順（ローカルAntigravity）。 */
+export const DEFAULT_PREDICTION_DESK_MODELS = [
+  "gemini-4-helium-medium",
+  "gemini-4-hydrogen-medium",
+] as const;
+
+export const PREDICTION_BET_PATTERNS = [
+  "axis1_6",
+  "axis2",
+  "dual_axis",
+  "solid3_longshot3",
+  "box4",
+  "pukupukutan",
+  "custom",
+] as const;
+
+export type PredictionBetPattern = (typeof PREDICTION_BET_PATTERNS)[number];
+
+export type PredictionBetTicketType = "trio" | "trifecta";
+
+export type PredictionBetBucket = "solid" | "longshot" | "trifecta_bonus";
+
+export interface PredictionDeskHorseInput {
+  horse_number: number;
+  horse_name: string;
+  jockey: string | null;
+  draw_number: number | null;
+  weight_kg: number | null;
+  odds: number | null;
+  index_score: number | null;
+  recent_runs: string | null;
+  aptitude: string | null;
+  running_style: string | null;
+  experience_note: string | null;
+  distance_record: string | null;
+  source: string | null;
+  retrieved_at: string | null;
+  unconfirmed_fields: string[];
+}
+
+export interface PredictionDeskRaceInput {
+  date_jst: string;
+  track: string;
+  race_no: number;
+  race_name: string;
+  scheduled_start_at_jst: string;
+  surface: string | null;
+  distance_m: number | null;
+  race_class: string | null;
+  is_final_race: boolean;
+  going: string | null;
+  weather: string | null;
+  trends: string | null;
+  pace_note: string | null;
+  source: string | null;
+  source_url: string | null;
+  retrieved_at: string | null;
+  unconfirmed_notes: string[];
+  horses: PredictionDeskHorseInput[];
+}
+
+export type ChecklistItemKey =
+  | "horses"
+  | "odds"
+  | "index"
+  | "recent_runs"
+  | "aptitude"
+  | "running_style"
+  | "going"
+  | "trends"
+  | "source"
+  | "retrieved_at";
+
+export interface PredictionChecklistItem {
+  key: ChecklistItemKey;
+  label: string;
+  present: boolean;
+  detail: string;
+}
+
+export interface PredictionChecklistResult {
+  complete: boolean;
+  is_provisional: boolean;
+  items: PredictionChecklistItem[];
+  missing_items: string[];
+}
+
+export interface PredictionPick {
+  horse_number: number;
+  horse_name: string;
+  reason: string;
+}
+
+export interface PredictionDeskBet {
+  ticket_type: PredictionBetTicketType;
+  selections: number[];
+  suggested_amount_yen: number;
+  bucket: PredictionBetBucket;
+  reason: string;
+}
+
+export interface PredictionPaceScenario {
+  pace: "slow" | "middle" | "high";
+  summary: string;
+  favored: number[];
+  unfavored: number[];
+}
+
+export interface PredictionDeskOutput {
+  bet_pattern: PredictionBetPattern;
+  axis: PredictionPick[];
+  partners: PredictionPick[];
+  longshots: PredictionPick[];
+  bets: PredictionDeskBet[];
+  rationale: string;
+  trend_summary: string;
+  pace_scenario: PredictionPaceScenario;
+  risks: string[];
+  missing_data: string[];
+  pattern_warnings: string[];
+  is_provisional: boolean;
+  odds_reviewed_last: boolean;
+  real_money: false;
+  auto_weight_update: false;
+}
+
+export interface LearningExclusionResult {
+  excluded: boolean;
+  bucket: "normal" | "final_race" | "high_payout_outlier";
+  reasons: string[];
+  trio_payout_per_100_yen: number | null;
+  is_final_race: boolean;
+}
+
+export interface ModelWeightUpdateGateResult {
+  auto_update_allowed: false;
+  can_propose_manual_update: boolean;
+  unused_race_count: number;
+  required_unused_races: number;
+  human_approved: boolean;
+  reasons: string[];
+}
+
+function asObj(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label}はオブジェクトである必要があります`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function asOptionalText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asOptionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter((item) => item.length > 0);
+}
+
+function isIsoTimestampWithOffset(value: string): boolean {
+  return /T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+export function normalizeRaceInput(raw: unknown): PredictionDeskRaceInput {
+  const input = asObj(raw, "レースデータ表");
+  const dateJst = asOptionalText(input.date_jst);
+  if (!dateJst || !/^\d{4}-\d{2}-\d{2}$/.test(dateJst)) {
+    throw new Error("date_jstはYYYY-MM-DD形式で必要です");
+  }
+  const track = asOptionalText(input.track);
+  if (!track) {
+    throw new Error("track（競馬場名）が必要です");
+  }
+  const raceNo = Number(input.race_no ?? input.race_number);
+  if (!Number.isInteger(raceNo) || raceNo < 1 || raceNo > 12) {
+    throw new Error("race_noは1〜12の整数が必要です");
+  }
+  const raceName = asOptionalText(input.race_name) ?? `${track}${raceNo}R`;
+  const scheduledStart = asOptionalText(
+    input.scheduled_start_at_jst ?? input.scheduled_start_at,
+  );
+  if (!scheduledStart || !isIsoTimestampWithOffset(scheduledStart)) {
+    throw new Error("scheduled_start_at_jstは時差付きISO日時が必要です");
+  }
+
+  const rawHorses = input.horses;
+  if (!Array.isArray(rawHorses) || rawHorses.length < 1 || rawHorses.length > 18) {
+    throw new Error("horsesは1〜18頭の配列である必要があります");
+  }
+
+  const seenNumbers = new Set<number>();
+  const horses: PredictionDeskHorseInput[] = rawHorses.map((item, idx) => {
+    const h = asObj(item, `horses[${idx}]`);
+    const horseNumber = Number(h.horse_number);
+    if (!Number.isInteger(horseNumber) || horseNumber < 1 || horseNumber > 18) {
+      throw new Error(`horses[${idx}].horse_numberは1〜18の整数が必要です`);
+    }
+    if (seenNumbers.has(horseNumber)) {
+      throw new Error(`馬番${horseNumber}が重複しています`);
+    }
+    seenNumbers.add(horseNumber);
+    const horseName = asOptionalText(h.horse_name);
+    if (!horseName) {
+      throw new Error(`馬番${horseNumber}のhorse_nameが必要です`);
+    }
+    const odds = asOptionalNumber(h.odds);
+    const indexScore = asOptionalNumber(h.index_score ?? h.index);
+    const drawNumber = asOptionalNumber(h.draw_number);
+    const weightKg = asOptionalNumber(h.weight_kg);
+
+    const explicitUnconfirmed = asStringArray(h.unconfirmed_fields);
+    const autoUnconfirmed: string[] = [];
+    if (odds === null) autoUnconfirmed.push("odds");
+    if (indexScore === null) autoUnconfirmed.push("index_score");
+    if (!asOptionalText(h.recent_runs)) autoUnconfirmed.push("recent_runs");
+    if (!asOptionalText(h.aptitude)) autoUnconfirmed.push("aptitude");
+    if (!asOptionalText(h.running_style)) autoUnconfirmed.push("running_style");
+    const unconfirmedFields = Array.from(
+      new Set([...explicitUnconfirmed, ...autoUnconfirmed]),
+    );
+
+    return {
+      horse_number: horseNumber,
+      horse_name: horseName,
+      jockey: asOptionalText(h.jockey),
+      draw_number: drawNumber,
+      weight_kg: weightKg,
+      odds,
+      index_score: indexScore,
+      recent_runs: asOptionalText(h.recent_runs),
+      aptitude: asOptionalText(h.aptitude),
+      running_style: asOptionalText(h.running_style),
+      experience_note: asOptionalText(h.experience_note),
+      distance_record: asOptionalText(h.distance_record),
+      source: asOptionalText(h.source),
+      retrieved_at: asOptionalText(h.retrieved_at),
+      unconfirmed_fields: unconfirmedFields,
+    };
+  });
+  horses.sort((a, b) => a.horse_number - b.horse_number);
+
+  const distanceRaw = asOptionalNumber(input.distance_m);
+  const distanceM =
+    distanceRaw !== null && Number.isInteger(distanceRaw) && distanceRaw > 0
+      ? distanceRaw
+      : null;
+
+  const isFinalRace =
+    typeof input.is_final_race === "boolean"
+      ? input.is_final_race
+      : /ファイナル|最終/.test(raceName);
+
+  return {
+    date_jst: dateJst,
+    track,
+    race_no: raceNo,
+    race_name: raceName,
+    scheduled_start_at_jst: scheduledStart,
+    surface: asOptionalText(input.surface),
+    distance_m: distanceM,
+    race_class: asOptionalText(input.race_class),
+    is_final_race: isFinalRace,
+    going: asOptionalText(input.going),
+    weather: asOptionalText(input.weather),
+    trends: asOptionalText(input.trends),
+    pace_note: asOptionalText(input.pace_note),
+    source: asOptionalText(input.source),
+    source_url: asOptionalText(input.source_url),
+    retrieved_at: asOptionalText(input.retrieved_at),
+    unconfirmed_notes: asStringArray(input.unconfirmed_notes),
+    horses,
+  };
+}
+
+export function evaluatePredictionChecklist(
+  input: PredictionDeskRaceInput,
+): PredictionChecklistResult {
+  const total = input.horses.length;
+  const oddsCount = input.horses.filter((h) => h.odds !== null).length;
+  const indexCount = input.horses.filter((h) => h.index_score !== null).length;
+  const recentCount = input.horses.filter((h) => h.recent_runs !== null).length;
+  const aptitudeCount = input.horses.filter((h) => h.aptitude !== null).length;
+  const styleCount = input.horses.filter((h) => h.running_style !== null).length;
+
+  const items: PredictionChecklistItem[] = [
+    {
+      key: "horses",
+      label: "全頭情報",
+      present: total >= 3 && input.horses.every((h) => h.horse_name.length > 0),
+      detail: `${total}頭登録`,
+    },
+    {
+      key: "odds",
+      label: "オッズ（最後参照用）",
+      present: total > 0 && oddsCount === total,
+      detail: `${oddsCount}/${total}頭確認`,
+    },
+    {
+      key: "index",
+      label: "指数",
+      present: total > 0 && indexCount === total,
+      detail: `${indexCount}/${total}頭確認`,
+    },
+    {
+      key: "recent_runs",
+      label: "近走",
+      present: total > 0 && recentCount === total,
+      detail: `${recentCount}/${total}頭確認`,
+    },
+    {
+      key: "aptitude",
+      label: "適性",
+      present: total > 0 && aptitudeCount === total,
+      detail: `${aptitudeCount}/${total}頭確認`,
+    },
+    {
+      key: "running_style",
+      label: "脚質",
+      present: total > 0 && styleCount === total,
+      detail: `${styleCount}/${total}頭確認`,
+    },
+    {
+      key: "going",
+      label: "馬場",
+      present: input.going !== null,
+      detail: input.going ? input.going : "未確認",
+    },
+    {
+      key: "trends",
+      label: "傾向",
+      present: input.trends !== null,
+      detail: input.trends ? "入力済み" : "未確認",
+    },
+    {
+      key: "source",
+      label: "出典",
+      present: Boolean(input.source || input.source_url),
+      detail: input.source ?? input.source_url ?? "未確認",
+    },
+    {
+      key: "retrieved_at",
+      label: "取得時刻",
+      present: input.retrieved_at !== null,
+      detail: input.retrieved_at ?? "未確認",
+    },
+  ];
+
+  const missingItems = items
+    .filter((item) => !item.present)
+    .map((item) => `${item.label}（${item.detail}）`);
+  const complete = missingItems.length === 0;
+
+  return {
+    complete,
+    is_provisional: !complete,
+    items,
+    missing_items: missingItems,
+  };
+}
+
+export function evaluateLearningExclusion(params: {
+  trio_payout_per_100_yen?: number | null;
+  is_final_race?: boolean;
+}): LearningExclusionResult {
+  const trioPayout =
+    typeof params.trio_payout_per_100_yen === "number" &&
+    Number.isFinite(params.trio_payout_per_100_yen)
+      ? params.trio_payout_per_100_yen
+      : null;
+  const isFinalRace = Boolean(params.is_final_race);
+  const reasons: string[] = [];
+
+  if (isFinalRace) {
+    reasons.push("ファイナルレースは別枠のため通常学習母集団から除外");
+  }
+  if (trioPayout !== null && trioPayout > TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN) {
+    reasons.push(
+      `三連複払戻(${trioPayout}円)が${TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN}円超のため学習除外`,
+    );
+  }
+
+  let bucket: LearningExclusionResult["bucket"] = "normal";
+  if (isFinalRace) bucket = "final_race";
+  else if (trioPayout !== null && trioPayout > TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN) {
+    bucket = "high_payout_outlier";
+  }
+
+  return {
+    excluded: reasons.length > 0,
+    bucket,
+    reasons,
+    trio_payout_per_100_yen: trioPayout,
+    is_final_race: isFinalRace,
+  };
+}
+
+export function canProposeModelWeightUpdate(params: {
+  unused_race_count: number;
+  human_approved: boolean;
+}): ModelWeightUpdateGateResult {
+  const unused = Math.max(0, Math.floor(params.unused_race_count));
+  const approved = Boolean(params.human_approved);
+  const reasons: string[] = [];
+
+  if (unused < MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES) {
+    reasons.push(
+      `未使用レース数(${unused})が最低基準(${MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES}レース)未満です`,
+    );
+  }
+  if (!approved) {
+    reasons.push("人間の明示的な承認がありません");
+  }
+
+  return {
+    auto_update_allowed: false,
+    can_propose_manual_update: reasons.length === 0,
+    unused_race_count: unused,
+    required_unused_races: MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES,
+    human_approved: approved,
+    reasons,
+  };
+}
+
+function fmt(value: string | number | null): string {
+  if (value === null || value === undefined || value === "") return "未確認";
+  return String(value);
+}
+
+/**
+ * ルール集 + システムプロンプト + チェックリスト状態 + レースデータ表を組み立てる。
+ * 「オッズは最後に見る」原則に従い、オッズ欄はプロンプト末尾に独立配置する。
+ */
+export function buildPredictionDeskPrompt(params: {
+  rulesMarkdown: string;
+  systemPromptMarkdown: string;
+  raceInput: PredictionDeskRaceInput;
+  checklist?: PredictionChecklistResult;
+}): string {
+  const { rulesMarkdown, systemPromptMarkdown, raceInput } = params;
+  const checklist = params.checklist ?? evaluatePredictionChecklist(raceInput);
+
+  const horseRowsWithoutOdds = raceInput.horses
+    .map((h) => {
+      const unconfirmed =
+        h.unconfirmed_fields.length > 0 ? h.unconfirmed_fields.join(",") : "なし";
+      return [
+        h.horse_number,
+        h.horse_name,
+        fmt(h.jockey),
+        fmt(h.draw_number),
+        fmt(h.weight_kg),
+        fmt(h.index_score),
+        fmt(h.running_style),
+        fmt(h.recent_runs),
+        fmt(h.aptitude),
+        fmt(h.experience_note),
+        fmt(h.distance_record),
+        unconfirmed,
+      ].join(" | ");
+    })
+    .join("\n");
+
+  const oddsRows = raceInput.horses
+    .map((h) => {
+      const oddsText = h.odds !== null ? `${h.odds}倍` : "未確認";
+      return `| ${h.horse_number} | ${h.horse_name} | ${oddsText} | ${fmt(h.retrieved_at ?? raceInput.retrieved_at)} |`;
+    })
+    .join("\n");
+
+  const checklistLines = checklist.items
+    .map((item) => `- [${item.present ? "x" : " "}] ${item.label}: ${item.detail}`)
+    .join("\n");
+
+  const missingSection = checklist.is_provisional
+    ? [
+        "⚠️ **暫定判定（必須）**: チェックリスト不足項目があるため、必ず `is_provisional: true` とし、`missing_data` に以下を明記してください。",
+        ...checklist.missing_items.map((m) => `- ${m}`),
+      ].join("\n")
+    : "✅ チェックリストは全項目充足しています。追加で未確認があれば `missing_data` に記載し、`is_provisional: true` にしてください。";
+
+  return [
+    "# システムプロンプト",
+    systemPromptMarkdown.trim(),
+    "",
+    "# 予想ルール集",
+    rulesMarkdown.trim(),
+    "",
+    "# チェックリスト状態",
+    checklistLines,
+    missingSection,
+    "",
+    "# レース基本情報（出典・取得時刻付き）",
+    `- 開催日(JST): ${raceInput.date_jst}`,
+    `- 競馬場 / R: ${raceInput.track} ${raceInput.race_no}R`,
+    `- レース名: ${raceInput.race_name}`,
+    `- 発走予定(JST): ${raceInput.scheduled_start_at_jst}`,
+    `- コース / 距離: ${fmt(raceInput.surface)} ${raceInput.distance_m !== null ? `${raceInput.distance_m}m` : "未確認"}`,
+    `- クラス: ${fmt(raceInput.race_class)}`,
+    `- ファイナルレース（別枠）: ${raceInput.is_final_race ? "はい（学習別枠）" : "いいえ"}`,
+    `- 馬場 / 天候: ${fmt(raceInput.going)} / ${fmt(raceInput.weather)}`,
+    `- 当日傾向・コース傾向: ${fmt(raceInput.trends)}`,
+    `- ペースメモ: ${fmt(raceInput.pace_note)}`,
+    `- 出典: ${fmt(raceInput.source)} (${fmt(raceInput.source_url)})`,
+    `- 取得時刻: ${fmt(raceInput.retrieved_at)}`,
+    ...(raceInput.unconfirmed_notes.length > 0
+      ? [`- 未確認メモ: ${raceInput.unconfirmed_notes.join(" / ")}`]
+      : []),
+    "",
+    "# 出走馬データ表（オッズ除外・先にここで評価を固めること）",
+    "馬番 | 馬名 | 騎手 | 枠番 | 斤量 | 指数 | 脚質 | 近走 | 適性 | 経験 | 距離実績 | 未確認項目",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    horseRowsWithoutOdds,
+    "",
+    "# 【最後に参照】オッズ一覧",
+    "※ 上記の指数・経験・距離実績・適性・馬場・傾向・展開の評価を固めた**後で**参照してください。",
+    "| 馬番 | 馬名 | オッズ | 取得時刻 |",
+    "| --- | --- | --- | --- |",
+    oddsRows,
+    "",
+    "# 出力指示",
+    "余計な文章を添えず、システムプロンプトの出力JSONスキーマに従った有効なJSONオブジェクトのみを返してください。",
+  ].join("\n");
+}
+
+function parsePicks(
+  value: unknown,
+  horseMap: Map<number, PredictionDeskHorseInput>,
+  label: string,
+): PredictionPick[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item, idx) => {
+    const obj = asObj(item, `${label}[${idx}]`);
+    const horseNumber = Number(obj.horse_number);
+    if (!Number.isInteger(horseNumber) || !horseMap.has(horseNumber)) {
+      throw new Error(`${label}[${idx}].horse_number(${horseNumber})が出走馬に存在しません`);
+    }
+    const horse = horseMap.get(horseNumber)!;
+    const reason = asOptionalText(obj.reason) ?? "";
+    if (!reason) {
+      throw new Error(`${label}[${idx}].reasonが必要です`);
+    }
+    return {
+      horse_number: horseNumber,
+      horse_name: asOptionalText(obj.horse_name) ?? horse.horse_name,
+      reason,
+    };
+  });
+}
+
+function parseBets(
+  value: unknown,
+  horseMap: Map<number, PredictionDeskHorseInput>,
+): PredictionDeskBet[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item, idx) => {
+    const b = asObj(item, `bets[${idx}]`);
+    const ticketTypeRaw = asOptionalText(b.ticket_type);
+    if (ticketTypeRaw !== "trio" && ticketTypeRaw !== "trifecta") {
+      throw new Error(
+        `bets[${idx}].ticket_typeはtrioまたはtrifectaが必要です（現在: ${ticketTypeRaw ?? "未指定"}）`,
+      );
+    }
+    const selections = Array.isArray(b.selections)
+      ? b.selections.map((n) => Number(n))
+      : [];
+    if (selections.length !== 3 || new Set(selections).size !== 3) {
+      throw new Error(`bets[${idx}].selectionsは重複のない3頭が必要です`);
+    }
+    for (const num of selections) {
+      if (!Number.isInteger(num) || !horseMap.has(num)) {
+        throw new Error(`bets[${idx}].selectionsの馬番(${num})が出走馬に存在しません`);
+      }
+    }
+    const amountRaw = Number(b.suggested_amount_yen ?? 100);
+    if (!Number.isInteger(amountRaw) || amountRaw < 100 || amountRaw % 100 !== 0) {
+      throw new Error(`bets[${idx}].suggested_amount_yenは100円単位の正整数が必要です`);
+    }
+    const bucketRaw = asOptionalText(b.bucket);
+    const bucket: PredictionBetBucket =
+      bucketRaw === "solid" ||
+      bucketRaw === "longshot" ||
+      bucketRaw === "trifecta_bonus"
+        ? bucketRaw
+        : ticketTypeRaw === "trifecta"
+          ? "trifecta_bonus"
+          : "solid";
+    const reason = asOptionalText(b.reason) ?? "ルール集準拠の仮想買い目";
+    return {
+      ticket_type: ticketTypeRaw,
+      selections: ticketTypeRaw === "trio" ? [...selections].sort((a, b) => a - b) : selections,
+      suggested_amount_yen: amountRaw,
+      bucket,
+      reason,
+    };
+  });
+}
+
+export function validateBetPattern(
+  pattern: PredictionBetPattern,
+  bets: PredictionDeskBet[],
+): string[] {
+  const warnings: string[] = [];
+  const trioCount = bets.filter((b) => b.ticket_type === "trio").length;
+  const trifectaCount = bets.filter((b) => b.ticket_type === "trifecta").length;
+
+  if (pattern === "pukupukutan") {
+    if (trioCount !== 2 || trifectaCount !== 1 || bets.length !== 3) {
+      warnings.push(
+        `ぷくぷくたんは三連複2点+三連単1点（計3点）が基本です（現在: 三連複${trioCount}点・三連単${trifectaCount}点）`,
+      );
+    }
+  } else if (pattern === "axis1_6" && (trioCount !== 6 || trifectaCount !== 0)) {
+    warnings.push(
+      `1軸6点は三連複6点が基本です（現在: 三連複${trioCount}点・三連単${trifectaCount}点）`,
+    );
+  } else if (pattern === "box4" && (trioCount !== 4 || trifectaCount !== 0)) {
+    warnings.push(
+      `4頭ボックスは三連複4点が基本です（現在: 三連複${trioCount}点・三連単${trifectaCount}点）`,
+    );
+  } else if (pattern === "solid3_longshot3") {
+    const solidCount = bets.filter((b) => b.bucket === "solid").length;
+    const longshotCount = bets.filter((b) => b.bucket === "longshot").length;
+    if (solidCount !== 3 || longshotCount !== 3) {
+      warnings.push(
+        `硬い3+ワンチャン3はsolid 3点 + longshot 3点が基本です（現在: solid ${solidCount}点・longshot ${longshotCount}点）`,
+      );
+    }
+  }
+
+  return warnings;
+}
+
+export function parsePredictionDeskOutput(
+  raw: unknown,
+  raceInput: PredictionDeskRaceInput,
+  checklist?: PredictionChecklistResult,
+): PredictionDeskOutput {
+  const obj = asObj(raw, "AI予想出力");
+  const evalChecklist = checklist ?? evaluatePredictionChecklist(raceInput);
+  const horseMap = new Map(raceInput.horses.map((h) => [h.horse_number, h]));
+
+  const patternRaw = asOptionalText(obj.bet_pattern) ?? "custom";
+  const betPattern: PredictionBetPattern = (
+    PREDICTION_BET_PATTERNS as readonly string[]
+  ).includes(patternRaw)
+    ? (patternRaw as PredictionBetPattern)
+    : "custom";
+
+  const axis = parsePicks(obj.axis, horseMap, "axis");
+  if (axis.length === 0) {
+    throw new Error("axis（軸馬）が1頭以上必要です");
+  }
+  const partners = parsePicks(obj.partners, horseMap, "partners");
+  const longshots = parsePicks(obj.longshots, horseMap, "longshots");
+  const bets = parseBets(obj.bets, horseMap);
+
+  const rationale = asOptionalText(obj.rationale);
+  if (!rationale) {
+    throw new Error("rationale（総合根拠）が必要です");
+  }
+  const trendSummary = asOptionalText(obj.trend_summary);
+  if (!trendSummary) {
+    throw new Error("trend_summary（傾向要約）が必要です");
+  }
+
+  const paceObj = asObj(obj.pace_scenario, "pace_scenario");
+  const paceRaw = asOptionalText(paceObj.pace);
+  if (paceRaw !== "slow" && paceRaw !== "middle" && paceRaw !== "high") {
+    throw new Error("pace_scenario.paceはslow/middle/highのいずれかが必要です");
+  }
+  const paceSummary = asOptionalText(paceObj.summary);
+  if (!paceSummary) {
+    throw new Error("pace_scenario.summaryが必要です");
+  }
+  const favored = Array.isArray(paceObj.favored)
+    ? paceObj.favored.map(Number).filter((n) => Number.isInteger(n) && horseMap.has(n))
+    : [];
+  const unfavored = Array.isArray(paceObj.unfavored)
+    ? paceObj.unfavored.map(Number).filter((n) => Number.isInteger(n) && horseMap.has(n))
+    : [];
+
+  const risks = asStringArray(obj.risks);
+  const aiMissing = asStringArray(obj.missing_data);
+  const missingData = Array.from(
+    new Set([...evalChecklist.missing_items, ...aiMissing]),
+  );
+
+  // チェックリスト不足または不足データがある場合は強制的に暫定(is_provisional=true)にする。
+  const isProvisional =
+    evalChecklist.is_provisional || missingData.length > 0 || obj.is_provisional === true;
+
+  const patternWarnings = validateBetPattern(betPattern, bets);
+
+  return {
+    bet_pattern: betPattern,
+    axis,
+    partners,
+    longshots,
+    bets,
+    rationale,
+    trend_summary: trendSummary,
+    pace_scenario: {
+      pace: paceRaw,
+      summary: paceSummary,
+      favored,
+      unfavored,
+    },
+    risks,
+    missing_data: missingData,
+    pattern_warnings: patternWarnings,
+    is_provisional: isProvisional,
+    odds_reviewed_last: obj.odds_reviewed_last !== false,
+    real_money: false,
+    auto_weight_update: false,
+  };
+}
+
+/**
+ * 既存の POST /api/manual/record (recordManualFlow) にそのまま渡せるペイロードへ変換する。
+ */
+export function toManualRecordPayload(
+  raceInput: PredictionDeskRaceInput,
+  output: PredictionDeskOutput,
+  meta: {
+    job_id?: string;
+    producer?: string;
+    model?: string;
+    predicted_at?: string;
+    operation_prefix?: string;
+  } = {},
+): Row {
+  const producer = meta.producer?.trim() || "prediction-desk";
+  const model = meta.model?.trim() || DEFAULT_PREDICTION_DESK_MODELS[0];
+  const predictedAt = meta.predicted_at?.trim() || new Date().toISOString();
+  const opPrefix =
+    meta.operation_prefix?.trim() ||
+    meta.job_id?.trim() ||
+    `desk:${raceInput.date_jst}:${raceInput.track}:${raceInput.race_no}`;
+
+  const rationaleLines = [
+    `【パターン】${output.bet_pattern}${output.is_provisional ? "（暫定）" : ""}`,
+    `【軸】${output.axis.map((a) => `${a.horse_number}番${a.horse_name}（${a.reason}）`).join(" / ")}`,
+    ...(output.partners.length > 0
+      ? [`【相手】${output.partners.map((p) => `${p.horse_number}番${p.horse_name}`).join(" / ")}`]
+      : []),
+    ...(output.longshots.length > 0
+      ? [`【ワンチャン】${output.longshots.map((l) => `${l.horse_number}番${l.horse_name}`).join(" / ")}`]
+      : []),
+    `【傾向】${output.trend_summary}`,
+    `【展開(${output.pace_scenario.pace})】${output.pace_scenario.summary}`,
+    `【根拠】${output.rationale}`,
+    ...(output.risks.length > 0 ? [`【リスク】${output.risks.join(" / ")}`] : []),
+    ...(output.missing_data.length > 0
+      ? [`【不足データ（暫定理由）】${output.missing_data.join(" / ")}`]
+      : []),
+    ...(output.pattern_warnings.length > 0
+      ? [`【パターン警告】${output.pattern_warnings.join(" / ")}`]
+      : []),
+  ];
+
+  const recommendations = output.bets.map((b) => ({
+    ticket_type: b.ticket_type,
+    selections: b.selections,
+    suggested_amount_yen: b.suggested_amount_yen,
+    reason: `[${output.bet_pattern}/${b.bucket}] ${b.reason}`,
+  }));
+
+  const bets = output.bets.map((b, idx) => ({
+    operation_id: `${opPrefix}:bet:${idx + 1}`,
+    ticket_type: b.ticket_type,
+    selections: b.selections,
+    amount_yen: b.suggested_amount_yen,
+    bet_source: "ai",
+    note: `[${output.bet_pattern}/${b.bucket}] ${b.reason}`,
+  }));
+
+  return {
+    race: {
+      date_jst: raceInput.date_jst,
+      track: raceInput.track,
+      race_no: raceInput.race_no,
+      race_name: raceInput.race_name,
+      scheduled_start_at_jst: raceInput.scheduled_start_at_jst,
+      surface: raceInput.surface ?? "unknown",
+      distance_m: raceInput.distance_m,
+      source_url: raceInput.source_url ?? "urn:turflab:prediction-desk",
+      horses: raceInput.horses.map((h) => ({
+        horse_number: h.horse_number,
+        horse_name: h.horse_name,
+        jockey: h.jockey,
+        draw_number: h.draw_number,
+        weight_kg: h.weight_kg,
+      })),
+    },
+    prediction: {
+      producer,
+      model,
+      kind: output.is_provisional ? "prediction_desk_provisional" : "prediction_desk",
+      predicted_at: predictedAt,
+      rationale: rationaleLines.join("\n"),
+      recommendations,
+    },
+    bets,
+    prediction_desk_meta: {
+      job_id: meta.job_id ?? null,
+      bet_pattern: output.bet_pattern,
+      is_provisional: output.is_provisional,
+      is_final_race: raceInput.is_final_race,
+      real_money: false,
+      auto_weight_update: false,
+      odds_reviewed_last: output.odds_reviewed_last,
+      missing_data: output.missing_data,
+      pattern_warnings: output.pattern_warnings,
+      source: raceInput.source,
+      source_url: raceInput.source_url,
+      retrieved_at: raceInput.retrieved_at,
+    },
+  };
+}
+
+export function toManualResultReviewMetadata(
+  raceInput: Pick<PredictionDeskRaceInput, "is_final_race">,
+  params: { trio_payout_per_100_yen?: number | null } = {},
+): LearningExclusionResult {
+  return evaluateLearningExclusion({
+    trio_payout_per_100_yen: params.trio_payout_per_100_yen ?? null,
+    is_final_race: raceInput.is_final_race,
+  });
+}

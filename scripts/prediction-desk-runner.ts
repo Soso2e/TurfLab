@@ -1,0 +1,325 @@
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
+import {
+  DEFAULT_PREDICTION_DESK_MODELS,
+  PREDICTION_RULES_DOC_PATH,
+  PREDICTION_SYSTEM_PROMPT_DOC_PATH,
+  buildPredictionDeskPrompt,
+  evaluatePredictionChecklist,
+  normalizeRaceInput,
+  parsePredictionDeskOutput,
+  toManualRecordPayload,
+  type PredictionChecklistResult,
+  type PredictionDeskOutput,
+  type PredictionDeskRaceInput,
+} from "../packages/shared/src/prediction-desk";
+import type { Row } from "../packages/shared/src/domain";
+import { configuredCodexModel } from "./ai-child-env";
+import { predictWithCodex } from "./local-codex";
+import { predictWithGemini } from "./local-gemini";
+import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
+
+export interface ModelCandidate {
+  provider: "gemini" | "codex";
+  model: string;
+}
+
+export interface PredictionDeskRunnerDeps {
+  geminiRunner?: (
+    directory: string,
+    prompt: string,
+    model: string,
+    webSearch?: boolean,
+  ) => Promise<Row>;
+  codexRunner?: (
+    directory: string,
+    prompt: string,
+    model: string,
+    webSearch?: boolean,
+  ) => Promise<Row>;
+}
+
+export interface PredictionDeskRunResult {
+  race_input: PredictionDeskRaceInput;
+  checklist: PredictionChecklistResult;
+  prompt: string;
+  selected_model: string;
+  selected_provider: "gemini" | "codex";
+  model_selection_log: string[];
+  output: PredictionDeskOutput;
+  manual_record_payload: Row;
+}
+
+/**
+ * 既存のクォータ自動選択／フォールバック方針に合わせたモデル候補リストを返す。
+ * 1. 明示指定モデル（引数 or 環境変数 TURFLAB_PREDICTION_DESK_MODEL）
+ * 2. デフォルト Antigravity 候補（Helium -> Hydrogen）
+ * 3. 最終フォールバック: Codex（内部で Claude Code へも自動フォールバック）
+ */
+export function resolvePredictionDeskModelCandidates(
+  requestedModel?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): ModelCandidate[] {
+  const orderedGemini: string[] = [];
+  const pushUnique = (model: string | null | undefined) => {
+    const trimmed = model?.trim();
+    if (!trimmed) return;
+    if (!orderedGemini.includes(trimmed)) orderedGemini.push(trimmed);
+  };
+
+  pushUnique(requestedModel);
+  pushUnique(env.TURFLAB_PREDICTION_DESK_MODEL);
+  for (const fallback of DEFAULT_PREDICTION_DESK_MODELS) {
+    pushUnique(fallback);
+  }
+
+  return [
+    ...orderedGemini.map((model) => ({ provider: "gemini" as const, model })),
+    { provider: "codex" as const, model: configuredCodexModel(env) },
+  ];
+}
+
+export async function loadPredictionDeskDocs(repoRoot = process.cwd()): Promise<{
+  rulesMarkdown: string;
+  systemPromptMarkdown: string;
+}> {
+  const [rulesMarkdown, systemPromptMarkdown] = await Promise.all([
+    readFile(path.join(repoRoot, PREDICTION_RULES_DOC_PATH), "utf8"),
+    readFile(path.join(repoRoot, PREDICTION_SYSTEM_PROMPT_DOC_PATH), "utf8"),
+  ]);
+  return { rulesMarkdown, systemPromptMarkdown };
+}
+
+export async function invokeWithQuotaFallback(params: {
+  directory: string;
+  prompt: string;
+  candidates: ModelCandidate[];
+  deps?: PredictionDeskRunnerDeps;
+}): Promise<{
+  raw: Row;
+  selected_model: string;
+  selected_provider: "gemini" | "codex";
+  model_selection_log: string[];
+}> {
+  const geminiRunner = params.deps?.geminiRunner ?? predictWithGemini;
+  const codexRunner = params.deps?.codexRunner ?? predictWithCodex;
+  const log: string[] = [];
+  let lastError: unknown;
+
+  for (const candidate of params.candidates) {
+    try {
+      const raw =
+        candidate.provider === "gemini"
+          ? await geminiRunner(params.directory, params.prompt, candidate.model, false)
+          : await codexRunner(params.directory, params.prompt, candidate.model, false);
+      log.push(`${candidate.provider}:${candidate.model}:ok`);
+      return {
+        raw,
+        selected_model: candidate.model,
+        selected_provider: candidate.provider,
+        model_selection_log: log,
+      };
+    } catch (error) {
+      lastError = error;
+      const code =
+        error instanceof Error && error.message
+          ? error.message.slice(0, 80)
+          : "INVOKE_FAILED";
+      log.push(`${candidate.provider}:${candidate.model}:failed(${code})`);
+    }
+  }
+
+  const detail =
+    lastError instanceof Error ? lastError.message : "ALL_MODELS_FAILED";
+  const wrapped = new Error(`PREDICTION_DESK_ALL_MODELS_FAILED:${detail}`);
+  (wrapped as Error & { model_selection_log?: string[] }).model_selection_log = log;
+  throw wrapped;
+}
+
+export async function runPredictionDeskJob(params: {
+  rawRaceInput: unknown;
+  repoRoot?: string;
+  workDir: string;
+  jobId?: string;
+  producer?: string;
+  requestedModel?: string | null;
+  rulesMarkdown?: string;
+  systemPromptMarkdown?: string;
+  deps?: PredictionDeskRunnerDeps;
+  env?: NodeJS.ProcessEnv;
+  now?: string;
+}): Promise<PredictionDeskRunResult> {
+  const repoRoot = params.repoRoot ?? process.cwd();
+  const raceInput = normalizeRaceInput(params.rawRaceInput);
+  const checklist = evaluatePredictionChecklist(raceInput);
+
+  const docs =
+    params.rulesMarkdown && params.systemPromptMarkdown
+      ? {
+          rulesMarkdown: params.rulesMarkdown,
+          systemPromptMarkdown: params.systemPromptMarkdown,
+        }
+      : await loadPredictionDeskDocs(repoRoot);
+
+  const prompt = buildPredictionDeskPrompt({
+    rulesMarkdown: docs.rulesMarkdown,
+    systemPromptMarkdown: docs.systemPromptMarkdown,
+    raceInput,
+    checklist,
+  });
+
+  const candidates = resolvePredictionDeskModelCandidates(
+    params.requestedModel,
+    params.env,
+  );
+  const invoked = await invokeWithQuotaFallback({
+    directory: params.workDir,
+    prompt,
+    candidates,
+    deps: params.deps,
+  });
+
+  const output = parsePredictionDeskOutput(invoked.raw, raceInput, checklist);
+  const manualRecordPayload = toManualRecordPayload(raceInput, output, {
+    job_id: params.jobId,
+    producer: params.producer,
+    model: invoked.selected_model,
+    predicted_at: params.now ?? new Date().toISOString(),
+  });
+
+  return {
+    race_input: raceInput,
+    checklist,
+    prompt,
+    selected_model: invoked.selected_model,
+    selected_provider: invoked.selected_provider,
+    model_selection_log: invoked.model_selection_log,
+    output,
+    manual_record_payload: manualRecordPayload,
+  };
+}
+
+async function runCli(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      input: { type: "string" },
+      output: { type: "string" },
+      "work-dir": { type: "string" },
+      model: { type: "string" },
+      worker: { type: "boolean" },
+      "worker-id": { type: "string", default: "local-prediction-desk" },
+      origin: { type: "string", default: "http://127.0.0.1:8787" },
+      "data-home": { type: "string" },
+      "remote-core": { type: "boolean" },
+      "register-manual": { type: "boolean" },
+    },
+  });
+
+  const workDir = path.resolve(
+    values["work-dir"] ?? path.join(process.cwd(), ".tmp", "prediction-desk"),
+  );
+  await mkdir(workDir, { recursive: true });
+
+  if (values.worker) {
+    const dataHome = path.resolve(
+      values["data-home"] ?? path.join(process.env.LOCALAPPDATA ?? ".", "TurfLab"),
+    );
+    const coreOrigin = assertCoreOrigin(
+      values.origin!,
+      remoteCoreEnabled(values["remote-core"]),
+    );
+    const vars = await readFile(path.join(dataHome, ".dev.vars"), "utf8");
+    const token = vars.match(
+      /^API_TOKEN="([0-9]{8}|[A-Za-z0-9_-]{24,})"\r?$/m,
+    )?.[1];
+    if (!token) throw new Error("API_TOKEN_MISSING");
+
+    const api = async (route: string, body?: unknown) => {
+      const response = await fetch(`${coreOrigin}/api${route}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        throw new Error(`CORE_HTTP_${response.status}`);
+      }
+      return (await response.json()) as Record<string, unknown>;
+    };
+
+    const claimed = await api("/prediction-desk/jobs/claim", {
+      worker_id: values["worker-id"],
+    });
+    const job = claimed.job as Record<string, unknown> | null;
+    if (!job) {
+      console.log(JSON.stringify({ status: "idle" }));
+      return;
+    }
+
+    const jobId = String(job.job_id);
+    try {
+      const result = await runPredictionDeskJob({
+        rawRaceInput: job.race_input,
+        workDir: path.join(workDir, jobId),
+        jobId,
+        producer: typeof job.producer === "string" ? job.producer : "prediction-desk",
+        requestedModel:
+          typeof job.requested_model === "string" ? job.requested_model : values.model,
+      });
+      const completed = await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`, {
+        output: result.output,
+        prompt: result.prompt,
+        selected_model: result.selected_model,
+        model_selection_log: result.model_selection_log,
+        register_manual_record: values["register-manual"] !== false,
+      });
+      console.log(JSON.stringify({ status: "completed", job_id: jobId, selected_model: result.selected_model, completed }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const log =
+        error && typeof error === "object" && "model_selection_log" in error
+          ? (error as { model_selection_log?: string[] }).model_selection_log ?? []
+          : [];
+      await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/fail`, {
+        error: message,
+        model_selection_log: log,
+      }).catch(() => {});
+      throw error;
+    }
+    return;
+  }
+
+  if (!values.input) {
+    throw new Error("--input <race-input.json> または --worker を指定してください");
+  }
+  const rawText = await readFile(path.resolve(values.input), "utf8");
+  const rawRaceInput = JSON.parse(rawText);
+  const result = await runPredictionDeskJob({
+    rawRaceInput,
+    workDir,
+    requestedModel: values.model,
+  });
+
+  if (values.output) {
+    const outPath = path.resolve(values.output);
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, JSON.stringify(result, null, 2), "utf8");
+  }
+  console.log(JSON.stringify(result, null, 2));
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+  runCli().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
