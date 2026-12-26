@@ -92,6 +92,7 @@ import {
 import { emitOperationalEvent } from "../../../packages/shared/src/operational-event";
 import { BoatCollector } from "./boatrace-collector";
 import { KeibaPracticeStore } from "./keiba-practice";
+import { PredictionDeskStore } from "./prediction-desk";
 import {
   getTablesMetadata,
   getTableData,
@@ -540,12 +541,14 @@ export class TurfCoordinator {
   private queue: Promise<void> = Promise.resolve();
   private boat: BoatCollector;
   private keibaPractice: KeibaPracticeStore;
+  private predictionDesk: PredictionDeskStore;
   constructor(
     private state: DurableObjectState,
     private env: Env,
   ) {
     this.boat = new BoatCollector(state);
     this.keibaPractice = new KeibaPracticeStore(state);
+    this.predictionDesk = new PredictionDeskStore(state.storage);
   }
   async alarm(): Promise<void> {
     const task = this.queue.then(() => this.boat.alarm());
@@ -590,6 +593,14 @@ export class TurfCoordinator {
           return await this.boat.route(request);
         if (/^\/api\/keiba\/practice(?:\/|$)/.test(bridgePath))
           return await this.keibaPractice.route(request);
+        if (/^\/api\/prediction-desk(?:\/|$)/.test(bridgePath)) {
+          const now = new Date().toISOString();
+          return await this.predictionDesk.route(request, {
+            repo: this.underlying(),
+            aiCashYen: await this.aiCashYen(),
+            now,
+          });
+        }
         if (bridgePath === "/api/local-predictions/control") {
           requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
           if (request.method === "GET") {
