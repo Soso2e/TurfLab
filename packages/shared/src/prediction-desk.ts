@@ -135,6 +135,43 @@ export interface PredictionDeskOutput {
   auto_weight_update: false;
 }
 
+export type PredictionDeskJobKind = "predict" | "chat";
+
+export interface PredictionDeskChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  job_id: string | null;
+  version: number | null;
+  model: string | null;
+  created_at: string;
+}
+
+export interface PredictionDeskRevision {
+  version: number;
+  job_id: string;
+  kind: PredictionDeskJobKind;
+  prompt_summary: string | null;
+  reply: string;
+  output: PredictionDeskOutput;
+  manual_record_payload: Row;
+  manual_record_result: Row | null;
+  selected_model: string | null;
+  created_at: string;
+}
+
+export interface PredictionDeskChatOutput {
+  reply: string;
+  revised: boolean;
+  output: PredictionDeskOutput | null;
+}
+
+export function predictionDeskRaceKey(
+  input: Pick<PredictionDeskRaceInput, "date_jst" | "track" | "race_no">,
+): string {
+  return `${input.date_jst}|${input.track}|${input.race_no}`;
+}
+
 export interface LearningExclusionResult {
   excluded: boolean;
   bucket: "normal" | "final_race" | "high_payout_outlier";
@@ -847,4 +884,176 @@ export function toManualResultReviewMetadata(
     trio_payout_per_100_yen: params.trio_payout_per_100_yen ?? null,
     is_final_race: raceInput.is_final_race,
   });
+}
+
+/**
+ * 語り合えるチャット／買い目改訂用のプロンプトを組み立てる。
+ * ルール集 + システムプロンプト + レースデータ表 + 最新予想 + 会話履歴を文脈に含める。
+ */
+export function buildPredictionDeskChatPrompt(params: {
+  rulesMarkdown: string;
+  systemPromptMarkdown: string;
+  raceInput: PredictionDeskRaceInput;
+  checklist?: PredictionChecklistResult;
+  currentVersion: number | null;
+  currentOutput: PredictionDeskOutput | null;
+  history: PredictionDeskChatMessage[];
+  userMessage: string;
+}): string {
+  const {
+    rulesMarkdown,
+    systemPromptMarkdown,
+    raceInput,
+    currentVersion,
+    currentOutput,
+    history,
+    userMessage,
+  } = params;
+  const checklist = params.checklist ?? evaluatePredictionChecklist(raceInput);
+
+  const horseRowsWithoutOdds = raceInput.horses
+    .map((h) => {
+      const unconfirmed =
+        h.unconfirmed_fields.length > 0 ? h.unconfirmed_fields.join(",") : "なし";
+      return [
+        h.horse_number,
+        h.horse_name,
+        fmt(h.jockey),
+        fmt(h.draw_number),
+        fmt(h.weight_kg),
+        fmt(h.index_score),
+        fmt(h.running_style),
+        fmt(h.recent_runs),
+        fmt(h.aptitude),
+        fmt(h.experience_note),
+        fmt(h.distance_record),
+        unconfirmed,
+      ].join(" | ");
+    })
+    .join("\n");
+
+  const oddsRows = raceInput.horses
+    .map((h) => {
+      const oddsText = h.odds !== null ? `${h.odds}倍` : "未確認";
+      return `| ${h.horse_number} | ${h.horse_name} | ${oddsText} | ${fmt(h.retrieved_at ?? raceInput.retrieved_at)} |`;
+    })
+    .join("\n");
+
+  const historyLines =
+    history.length > 0
+      ? history
+          .slice(-20)
+          .map((m) => {
+            const label = m.role === "user" ? "ユーザー" : "予想AI";
+            const ver = m.version ? ` (v${m.version}改訂)` : "";
+            return `[${label}${ver}] ${m.content}`;
+          })
+          .join("\n\n")
+      : "（まだ会話履歴はありません）";
+
+  const currentOutputSection = currentOutput
+    ? JSON.stringify(currentOutput, null, 2)
+    : "（まだ初回予想がありません）";
+
+  return [
+    "# システムプロンプト",
+    systemPromptMarkdown.trim(),
+    "",
+    "# 予想ルール集",
+    rulesMarkdown.trim(),
+    "",
+    "# チェックリスト状態",
+    ...checklist.items.map(
+      (item) => `- [${item.present ? "x" : " "}] ${item.label}: ${item.detail}`,
+    ),
+    checklist.is_provisional
+      ? `⚠️ 暫定判定: 不足項目 ${checklist.missing_items.join(" / ")}`
+      : "✅ チェックリスト充足",
+    "",
+    "# レース基本情報（出典・取得時刻付き）",
+    `- 開催日(JST): ${raceInput.date_jst}`,
+    `- 競馬場 / R: ${raceInput.track} ${raceInput.race_no}R`,
+    `- レース名: ${raceInput.race_name}`,
+    `- 発走予定(JST): ${raceInput.scheduled_start_at_jst}`,
+    `- コース / 距離: ${fmt(raceInput.surface)} ${raceInput.distance_m !== null ? `${raceInput.distance_m}m` : "未確認"}`,
+    `- クラス: ${fmt(raceInput.race_class)}`,
+    `- ファイナルレース（別枠）: ${raceInput.is_final_race ? "はい（学習別枠）" : "いいえ"}`,
+    `- 馬場 / 天候: ${fmt(raceInput.going)} / ${fmt(raceInput.weather)}`,
+    `- 当日傾向・コース傾向: ${fmt(raceInput.trends)}`,
+    `- ペースメモ: ${fmt(raceInput.pace_note)}`,
+    `- 出典: ${fmt(raceInput.source)} (${fmt(raceInput.source_url)})`,
+    `- 取得時刻: ${fmt(raceInput.retrieved_at)}`,
+    "",
+    "# 出走馬データ表（オッズ除外）",
+    "馬番 | 馬名 | 騎手 | 枠番 | 斤量 | 指数 | 脚質 | 近走 | 適性 | 経験 | 距離実績 | 未確認項目",
+    "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
+    horseRowsWithoutOdds,
+    "",
+    "# 【最後に参照】オッズ一覧",
+    "| 馬番 | 馬名 | オッズ | 取得時刻 |",
+    "| --- | --- | --- | --- |",
+    oddsRows,
+    "",
+    `# 現在の予想結果（v${currentVersion ?? 0}）`,
+    "```json",
+    currentOutputSection,
+    "```",
+    "",
+    "# これまでの会話履歴",
+    historyLines,
+    "",
+    "# 今回のユーザーメッセージ（質問・反論・条件変更）",
+    userMessage.trim(),
+    "",
+    "# チャット応答・買い目改訂の出力指示",
+    "ルール集を厳守し（real_money: false 固定、モデル重みの自動変更禁止、推測で埋めない、不足があれば is_provisional: true）、",
+    "余計な前置きを添えず、次のJSONオブジェクトのみを返してください。",
+    "買い目・軸・相手・根拠のいずれかを変更する場合は revised: true にして output に完全な予想JSONを入れてください。",
+    "質問・解説のみで予想を変更しない場合は revised: false, output: null にしてください。",
+    "```json",
+    "{",
+    '  "reply": "ユーザーへの丁寧な日本語回答（根拠・反論への見解・変更点とリスクを含む）",',
+    '  "revised": true,',
+    '  "output": { ... 変更がある場合のみ、システムプロンプトの出力JSONスキーマに完全準拠 ... }',
+    "}",
+    "```",
+  ].join("\n");
+}
+
+export function parsePredictionDeskChatOutput(
+  raw: unknown,
+  raceInput: PredictionDeskRaceInput,
+  checklist?: PredictionChecklistResult,
+): PredictionDeskChatOutput {
+  const obj = asObj(raw, "AIチャット応答");
+  const reply = asOptionalText(obj.reply);
+  if (!reply) {
+    throw new Error("reply（回答本文）が必要です");
+  }
+  const hasOutput = obj.output !== null && obj.output !== undefined;
+  const revised = obj.revised === true || (obj.revised !== false && hasOutput);
+  if (revised && hasOutput) {
+    const output = parsePredictionDeskOutput(obj.output, raceInput, checklist);
+    return { reply, revised: true, output };
+  }
+  return { reply, revised: false, output: null };
+}
+
+export function summarizePredictionOutput(
+  output: PredictionDeskOutput,
+  version: number | null = null,
+): string {
+  const prefix = version ? `【予想 v${version}${output.is_provisional ? "（暫定）" : ""}】` : `【予想${output.is_provisional ? "（暫定）" : ""}】`;
+  const axisText = output.axis.map((a) => `${a.horse_number}番${a.horse_name}`).join("・");
+  const partnerText = output.partners.map((p) => `${p.horse_number}番${p.horse_name}`).join("・") || "なし";
+  const longshotText = output.longshots.map((l) => `${l.horse_number}番${l.horse_name}`).join("・") || "なし";
+  const betLines = output.bets.map(
+    (b) => `${b.ticket_type === "trifecta" ? "三連単" : "三連複"} ${b.selections.join("-")} (${b.suggested_amount_yen}円)`,
+  );
+  return [
+    `${prefix} パターン: ${output.bet_pattern}`,
+    `軸: ${axisText} / 相手: ${partnerText} / ワンチャン: ${longshotText}`,
+    `買い目: ${betLines.length > 0 ? betLines.join(", ") : "なし"}`,
+    output.rationale,
+  ].join("\n");
 }
