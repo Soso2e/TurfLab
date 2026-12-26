@@ -6,12 +6,16 @@ import {
   DEFAULT_PREDICTION_DESK_MODELS,
   PREDICTION_RULES_DOC_PATH,
   PREDICTION_SYSTEM_PROMPT_DOC_PATH,
+  buildPredictionDeskChatPrompt,
   buildPredictionDeskPrompt,
   evaluatePredictionChecklist,
   normalizeRaceInput,
+  parsePredictionDeskChatOutput,
   parsePredictionDeskOutput,
   toManualRecordPayload,
   type PredictionChecklistResult,
+  type PredictionDeskChatMessage,
+  type PredictionDeskChatOutput,
   type PredictionDeskOutput,
   type PredictionDeskRaceInput,
 } from "../packages/shared/src/prediction-desk";
@@ -201,6 +205,76 @@ export async function runPredictionDeskJob(params: {
   };
 }
 
+export interface PredictionDeskChatRunResult {
+  race_input: PredictionDeskRaceInput;
+  checklist: PredictionChecklistResult;
+  prompt: string;
+  selected_model: string;
+  selected_provider: "gemini" | "codex";
+  model_selection_log: string[];
+  chat_output: PredictionDeskChatOutput;
+}
+
+export async function runPredictionDeskChatJob(params: {
+  rawRaceInput: unknown;
+  currentVersion?: number | null;
+  currentOutput?: PredictionDeskOutput | null;
+  history?: PredictionDeskChatMessage[];
+  userMessage: string;
+  repoRoot?: string;
+  workDir: string;
+  requestedModel?: string | null;
+  rulesMarkdown?: string;
+  systemPromptMarkdown?: string;
+  deps?: PredictionDeskRunnerDeps;
+  env?: NodeJS.ProcessEnv;
+}): Promise<PredictionDeskChatRunResult> {
+  const repoRoot = params.repoRoot ?? process.cwd();
+  const raceInput = normalizeRaceInput(params.rawRaceInput);
+  const checklist = evaluatePredictionChecklist(raceInput);
+
+  const docs =
+    params.rulesMarkdown && params.systemPromptMarkdown
+      ? {
+          rulesMarkdown: params.rulesMarkdown,
+          systemPromptMarkdown: params.systemPromptMarkdown,
+        }
+      : await loadPredictionDeskDocs(repoRoot);
+
+  const prompt = buildPredictionDeskChatPrompt({
+    rulesMarkdown: docs.rulesMarkdown,
+    systemPromptMarkdown: docs.systemPromptMarkdown,
+    raceInput,
+    checklist,
+    currentVersion: params.currentVersion ?? null,
+    currentOutput: params.currentOutput ?? null,
+    history: params.history ?? [],
+    userMessage: params.userMessage,
+  });
+
+  const candidates = resolvePredictionDeskModelCandidates(
+    params.requestedModel,
+    params.env,
+  );
+  const invoked = await invokeWithQuotaFallback({
+    directory: params.workDir,
+    prompt,
+    candidates,
+    deps: params.deps,
+  });
+
+  const chatOutput = parsePredictionDeskChatOutput(invoked.raw, raceInput, checklist);
+  return {
+    race_input: raceInput,
+    checklist,
+    prompt,
+    selected_model: invoked.selected_model,
+    selected_provider: invoked.selected_provider,
+    model_selection_log: invoked.model_selection_log,
+    chat_output: chatOutput,
+  };
+}
+
 async function runCli(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -209,6 +283,8 @@ async function runCli(): Promise<void> {
       "work-dir": { type: "string" },
       model: { type: "string" },
       worker: { type: "boolean" },
+      loop: { type: "boolean" },
+      "interval-ms": { type: "string", default: "3000" },
       "worker-id": { type: "string", default: "local-prediction-desk" },
       origin: { type: "string", default: "http://127.0.0.1:8787" },
       "data-home": { type: "string" },
@@ -253,45 +329,127 @@ async function runCli(): Promise<void> {
       return (await response.json()) as Record<string, unknown>;
     };
 
-    const claimed = await api("/prediction-desk/jobs/claim", {
-      worker_id: values["worker-id"],
-    });
-    const job = claimed.job as Record<string, unknown> | null;
-    if (!job) {
-      console.log(JSON.stringify({ status: "idle" }));
-      return;
+    const intervalMs = Math.max(1000, Number(values["interval-ms"] ?? 3000) || 3000);
+
+    const runOnce = async (): Promise<boolean> => {
+      const claimed = await api("/prediction-desk/jobs/claim", {
+        worker_id: values["worker-id"],
+      });
+      const job = claimed.job as Record<string, unknown> | null;
+      if (!job) {
+        if (!values.loop) {
+          console.log(JSON.stringify({ status: "idle" }));
+        }
+        return false;
+      }
+
+      const jobId = String(job.job_id);
+      const isChat = job.kind === "chat";
+      try {
+        if (isChat) {
+          const raceKey = typeof job.race_key === "string" ? job.race_key : "";
+          let currentOutput: PredictionDeskOutput | null = null;
+          if (raceKey && typeof job.base_version === "number") {
+            const session = await api(
+              `/prediction-desk/sessions?race_key=${encodeURIComponent(raceKey)}`,
+            );
+            const revisions = Array.isArray(session.revisions)
+              ? (session.revisions as Array<{ version?: number; output?: PredictionDeskOutput }>)
+              : [];
+            const baseRev = revisions.find((r) => r.version === job.base_version);
+            currentOutput = baseRev?.output ?? null;
+          }
+          const result = await runPredictionDeskChatJob({
+            rawRaceInput: job.race_input,
+            currentVersion: typeof job.base_version === "number" ? job.base_version : null,
+            currentOutput,
+            history: Array.isArray(job.chat_history_snapshot)
+              ? (job.chat_history_snapshot as PredictionDeskChatMessage[])
+              : [],
+            userMessage: typeof job.user_message === "string" ? job.user_message : "",
+            workDir: path.join(workDir, jobId),
+            requestedModel:
+              typeof job.requested_model === "string" ? job.requested_model : values.model,
+          });
+          const completed = await api(
+            `/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`,
+            {
+              chat_output: result.chat_output,
+              prompt: result.prompt,
+              selected_model: result.selected_model,
+              model_selection_log: result.model_selection_log,
+              register_manual_record: job.register_manual_record === true,
+            },
+          );
+          console.log(
+            JSON.stringify({
+              status: "completed",
+              kind: "chat",
+              job_id: jobId,
+              selected_model: result.selected_model,
+              revised: result.chat_output.revised,
+              completed,
+            }),
+          );
+        } else {
+          const result = await runPredictionDeskJob({
+            rawRaceInput: job.race_input,
+            workDir: path.join(workDir, jobId),
+            jobId,
+            producer: typeof job.producer === "string" ? job.producer : "prediction-desk",
+            requestedModel:
+              typeof job.requested_model === "string" ? job.requested_model : values.model,
+          });
+          const completed = await api(
+            `/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`,
+            {
+              output: result.output,
+              prompt: result.prompt,
+              selected_model: result.selected_model,
+              model_selection_log: result.model_selection_log,
+              register_manual_record:
+                values["register-manual"] !== false &&
+                job.register_manual_record !== false,
+            },
+          );
+          console.log(
+            JSON.stringify({
+              status: "completed",
+              kind: "predict",
+              job_id: jobId,
+              selected_model: result.selected_model,
+              completed,
+            }),
+          );
+        }
+        return true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const log =
+          error && typeof error === "object" && "model_selection_log" in error
+            ? (error as { model_selection_log?: string[] }).model_selection_log ?? []
+            : [];
+        await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/fail`, {
+          error: message,
+          model_selection_log: log,
+        }).catch(() => {});
+        if (!values.loop) throw error;
+        console.error(JSON.stringify({ status: "failed", job_id: jobId, error: message }));
+        return true;
+      }
+    };
+
+    if (values.loop) {
+      console.log(JSON.stringify({ status: "started", worker_id: values["worker-id"], interval_ms: intervalMs }));
+      while (true) {
+        await runOnce().catch((err) => {
+          console.error(err instanceof Error ? err.message : String(err));
+        });
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      }
     }
 
-    const jobId = String(job.job_id);
-    try {
-      const result = await runPredictionDeskJob({
-        rawRaceInput: job.race_input,
-        workDir: path.join(workDir, jobId),
-        jobId,
-        producer: typeof job.producer === "string" ? job.producer : "prediction-desk",
-        requestedModel:
-          typeof job.requested_model === "string" ? job.requested_model : values.model,
-      });
-      const completed = await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`, {
-        output: result.output,
-        prompt: result.prompt,
-        selected_model: result.selected_model,
-        model_selection_log: result.model_selection_log,
-        register_manual_record: values["register-manual"] !== false,
-      });
-      console.log(JSON.stringify({ status: "completed", job_id: jobId, selected_model: result.selected_model, completed }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const log =
-        error && typeof error === "object" && "model_selection_log" in error
-          ? (error as { model_selection_log?: string[] }).model_selection_log ?? []
-          : [];
-      await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/fail`, {
-        error: message,
-        model_selection_log: log,
-      }).catch(() => {});
-      throw error;
-    }
+    await runOnce();
     return;
   }
 

@@ -19,6 +19,7 @@ import { GitHubSyncStatus } from "./GitHubSyncStatus";
 import { LocalPredictionStatus } from "./LocalPredictionStatus";
 import { DatabaseExplorer } from "./DatabaseExplorer";
 import { KeibaPracticePortal } from "./KeibaPracticePortal";
+import { PredictionDeskPanel } from "./PredictionDeskPanel";
 import { HorseResultAnalysisPanel } from "./HorseResultAnalysis";
 import { HorseRunsModal, RacePastRuns } from "./PastRuns";
 import {
@@ -2131,6 +2132,7 @@ function App() {
                   <button type="button" role="tab" id="rt-horses" aria-selected={raceTab === "horses"} aria-controls="rp-horses" className={"race-tab" + (raceTab === "horses" ? " active" : "")} onClick={() => setRaceTab("horses")}>出走馬</button>
                   <button type="button" role="tab" id="rt-stats" aria-selected={raceTab === "stats"} aria-controls="rp-stats" className={"race-tab" + (raceTab === "stats" ? " active" : "")} onClick={() => setRaceTab("stats")}>統計</button>
                   <button type="button" role="tab" id="rt-forecast" aria-selected={raceTab === "forecast"} aria-controls="rp-forecast" className={"race-tab" + (raceTab === "forecast" ? " active" : "")} onClick={() => setRaceTab("forecast")}>予想・展開</button>
+                  <button type="button" role="tab" id="rt-ai-desk" aria-selected={raceTab === "ai-desk"} aria-controls="rp-ai-desk" className={"race-tab" + (raceTab === "ai-desk" ? " active" : "")} onClick={() => setRaceTab("ai-desk")}>予想AI窓口</button>
                   <button type="button" role="tab" id="rt-bets" aria-selected={raceTab === "bets"} aria-controls="rp-bets" className={"race-tab" + (raceTab === "bets" ? " active" : "")} onClick={() => setRaceTab("bets")}>購入</button>
                   <button type="button" role="tab" id="rt-result" aria-selected={raceTab === "result"} aria-controls="rp-result" className={"race-tab" + (raceTab === "result" ? " active" : "")} onClick={() => setRaceTab("result")}>結果</button>
                 </div>
@@ -2778,6 +2780,23 @@ function App() {
                     )}
                   </details>
                 </section>
+                </div>
+                <div className="race-tab-panel" role="tabpanel" id="rp-ai-desk" aria-labelledby="rt-ai-desk" hidden={raceTab !== "ai-desk"}>
+                  <PredictionDeskPanel
+                    detail={detail}
+                    evaluations={selectedEvaluations}
+                    research={research}
+                    api={api}
+                    active={raceTab === "ai-desk"}
+                    onManualRegistered={() => {
+                      const raceId = String(obj(detail.race).race_id ?? "");
+                      if (raceId) {
+                        void api("/races/" + encodeURIComponent(raceId))
+                          .then((d) => setDetail(d))
+                          .catch(() => {});
+                      }
+                    }}
+                  />
                 </div>
                 <div className="race-tab-panel" role="tabpanel" id="rp-bets" aria-labelledby="rt-bets" hidden={raceTab !== "bets"}>
                 <section className="panel">
