@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MemoryRepository } from "../packages/shared/src/repository";
 import {
@@ -8,12 +10,15 @@ import {
   PREDICTION_RULES_DOC_PATH,
   PREDICTION_SYSTEM_PROMPT_DOC_PATH,
   TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN,
+  buildPredictionDeskChatPrompt,
   buildPredictionDeskPrompt,
   canProposeModelWeightUpdate,
   evaluateLearningExclusion,
   evaluatePredictionChecklist,
   normalizeRaceInput,
+  parsePredictionDeskChatOutput,
   parsePredictionDeskOutput,
+  predictionDeskRaceKey,
   toManualRecordPayload,
 } from "../packages/shared/src/prediction-desk";
 import {
@@ -24,8 +29,13 @@ import { recordManualResult } from "../workers/api/src/manual-flow";
 import {
   invokeWithQuotaFallback,
   resolvePredictionDeskModelCandidates,
+  runPredictionDeskChatJob,
   runPredictionDeskJob,
 } from "../scripts/prediction-desk-runner";
+import {
+  PredictionDeskPanel,
+  buildRaceInputFromDetail,
+} from "../apps/web/src/PredictionDeskPanel";
 
 const PRE_START = "2026-12-26T06:00:00.000Z"; // 15:00 JST (before 16:00 JST)
 const RESULT_TIME = "2026-12-26T07:30:00.000Z"; // 16:30 JST
@@ -434,5 +444,293 @@ describe("prediction-desk API job lifecycle and manual record / settlement / rev
     const failed = (await failRes.json()) as { status: string; error: string };
     expect(failed.status).toBe("failed");
     expect(failed.error).toBe("QUOTA_EXHAUSTED");
+  });
+});
+
+describe("prediction-desk chat, revision versioning, runner heartbeat, and UI", () => {
+  it("builds chat prompt with rules, system prompt, race data, odds last, and history", () => {
+    const race = normalizeRaceInput(sampleCompleteRaceInput());
+    const output = parsePredictionDeskOutput(samplePukupukutanOutput(), race);
+    const prompt = buildPredictionDeskChatPrompt({
+      rulesMarkdown: "# ルール本文",
+      systemPromptMarkdown: "# システム本文",
+      raceInput: race,
+      currentVersion: 1,
+      currentOutput: output,
+      history: [
+        {
+          id: "m1",
+          role: "user",
+          content: "逃げ馬が競られたら？",
+          job_id: "j1",
+          version: null,
+          model: null,
+          created_at: PRE_START,
+        },
+      ],
+      userMessage: "馬場が稍重残りなら？",
+    });
+
+    expect(prompt).toContain("# ルール本文");
+    expect(prompt).toContain("# システム本文");
+    expect(prompt).toContain("逃げ馬が競られたら？");
+    expect(prompt).toContain("馬場が稍重残りなら？");
+    expect(prompt.indexOf("# 【最後に参照】オッズ一覧")).toBeGreaterThan(
+      prompt.indexOf("# 出走馬データ表（オッズ除外）"),
+    );
+  });
+
+  it("tracks runner heartbeat online/offline state in status and sessions", async () => {
+    const store = new PredictionDeskStore(createMemoryDeskStorage());
+
+    const beforeRes = await store.route(
+      new Request("https://local/api/prediction-desk/status", { method: "GET" }),
+      { now: "2026-12-26T06:00:00.000Z" },
+    );
+    const before = (await beforeRes.json()) as { runner: { online: boolean; last_seen_at: string | null } };
+    expect(before.runner.online).toBe(false);
+    expect(before.runner.last_seen_at).toBeNull();
+
+    await store.route(
+      new Request("https://local/api/prediction-desk/worker/heartbeat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worker_id: "local-pc-1" }),
+      }),
+      { now: "2026-12-26T06:00:10.000Z" },
+    );
+
+    const onlineRes = await store.route(
+      new Request("https://local/api/prediction-desk/status", { method: "GET" }),
+      { now: "2026-12-26T06:00:25.000Z" },
+    );
+    const online = (await onlineRes.json()) as { runner: { online: boolean; worker_id: string } };
+    expect(online.runner.online).toBe(true);
+    expect(online.runner.worker_id).toBe("local-pc-1");
+
+    const staleRes = await store.route(
+      new Request("https://local/api/prediction-desk/status", { method: "GET" }),
+      { now: "2026-12-26T06:01:00.000Z" },
+    );
+    const stale = (await staleRes.json()) as { runner: { online: boolean } };
+    expect(stale.runner.online).toBe(false);
+  });
+
+  it("supports chat Q&A without revision and chat revision kept as v2 connected to manual record", async () => {
+    const store = new PredictionDeskStore(createMemoryDeskStorage());
+    const repo = new MemoryRepository();
+    const raceInput = sampleCompleteRaceInput();
+    const raceKey = predictionDeskRaceKey(normalizeRaceInput(raceInput));
+
+    // 1. Initial prediction job -> v1
+    await store.route(
+      new Request("https://local/api/prediction-desk/jobs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ job_id: "desk-chat-v1", race_input: raceInput }),
+      }),
+      { repo, now: PRE_START },
+    );
+    await store.route(
+      new Request("https://local/api/prediction-desk/jobs/desk-chat-v1/complete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          selected_model: "gemini-4-helium-medium",
+          output: samplePukupukutanOutput(),
+        }),
+      }),
+      { repo, now: PRE_START },
+    );
+
+    // 2. Chat Q&A only (no revision)
+    const qaRes = await store.route(
+      new Request("https://local/api/prediction-desk/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          job_id: "desk-chat-qa",
+          race_key: raceKey,
+          message: "1番の不安点はどこ？",
+        }),
+      }),
+      { repo, now: PRE_START },
+    );
+    expect(qaRes.status).toBe(201);
+    await store.route(
+      new Request("https://local/api/prediction-desk/jobs/desk-chat-qa/complete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          selected_model: "gemini-4-hydrogen-medium",
+          chat_output: {
+            reply: "2番が競られてハイペースになった場合の消耗がリスクです。",
+            revised: false,
+            output: null,
+          },
+        }),
+      }),
+      { repo, now: PRE_START },
+    );
+
+    // 3. Chat revision -> creates v2 without overwriting v1
+    const revRes = await store.route(
+      new Request("https://local/api/prediction-desk/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          job_id: "desk-chat-v2",
+          race_key: raceKey,
+          message: "馬場が稍重残りなら相手を絞って三連複1点増やさないで再構成して",
+        }),
+      }),
+      { repo, now: PRE_START },
+    );
+    expect(revRes.status).toBe(201);
+    await store.route(
+      new Request("https://local/api/prediction-desk/jobs/desk-chat-v2/complete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          selected_model: "gemini-4-helium-medium",
+          chat_output: {
+            reply: "稍重残りを反映し、前残りの4番を本線相手に繰り上げてv2を作成しました。",
+            revised: true,
+            output: samplePukupukutanOutput({
+              rationale: "稍重残りを重視し、v2で内前有利を再評価。",
+              bets: [
+                { ticket_type: "trio", selections: [1, 3, 4], suggested_amount_yen: 100, bucket: "solid", reason: "改訂本線三連複" },
+                { ticket_type: "trio", selections: [2, 3, 4], suggested_amount_yen: 100, bucket: "longshot", reason: "改訂ワンチャン三連複" },
+                { ticket_type: "trifecta", selections: [1, 3, 4], suggested_amount_yen: 100, bucket: "trifecta_bonus", reason: "改訂ぷくぷくたん三連単" },
+              ],
+            }),
+          },
+          register_manual_record: false,
+        }),
+      }),
+      { repo, now: PRE_START },
+    );
+
+    const sessionRes = await store.route(
+      new Request(
+        `https://local/api/prediction-desk/sessions?race_key=${encodeURIComponent(raceKey)}`,
+        { method: "GET" },
+      ),
+      { repo, now: PRE_START },
+    );
+    const session = (await sessionRes.json()) as {
+      messages: Array<{ role: string; version: number | null }>;
+      revisions: Array<{ version: number; kind: string; manual_record_result: unknown }>;
+    };
+    expect(session.revisions.length).toBe(2);
+    expect(session.revisions[0].version).toBe(1);
+    expect(session.revisions[0].kind).toBe("predict");
+    expect(session.revisions[1].version).toBe(2);
+    expect(session.revisions[1].kind).toBe("chat");
+    expect(session.revisions[1].manual_record_result).toBeNull();
+    expect(session.messages.length).toBe(5); // v1 assistant + qa user/assistant + v2 user/assistant
+
+    // 4. Register v2 revision explicitly into manual record
+    const registerRes = await store.route(
+      new Request("https://local/api/prediction-desk/revisions/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ race_key: raceKey, version: 2 }),
+      }),
+      { repo, now: PRE_START },
+    );
+    expect(registerRes.status).toBe(200);
+    const registered = (await registerRes.json()) as {
+      revision: { version: number; manual_record_result: { status: string; race: { race_id: string } } };
+    };
+    expect(registered.revision.manual_record_result.status).toBe("complete");
+    expect(registered.revision.manual_record_result.race.race_id).toBeTruthy();
+  });
+
+  it("runs chat job via runner helper with live docs and enforces provisional flag", async () => {
+    const incomplete = sampleCompleteRaceInput({ going: null });
+    const parsed = parsePredictionDeskChatOutput(
+      {
+        reply: "稍重前提での再評価です。",
+        revised: true,
+        output: samplePukupukutanOutput({ is_provisional: false }),
+      },
+      normalizeRaceInput(incomplete),
+    );
+    expect(parsed.revised).toBe(true);
+    expect(parsed.output?.is_provisional).toBe(true);
+    expect(parsed.output?.real_money).toBe(false);
+
+    const runResult = await runPredictionDeskChatJob({
+      rawRaceInput: sampleCompleteRaceInput(),
+      currentVersion: 1,
+      currentOutput: parsePredictionDeskOutput(
+        samplePukupukutanOutput(),
+        normalizeRaceInput(sampleCompleteRaceInput()),
+      ),
+      history: [],
+      userMessage: "相手を絞るなら？",
+      workDir: ".tmp/test-chat-run",
+      deps: {
+        geminiRunner: async () => ({
+          reply: "相手は2番と3番に絞る案が妥当です。",
+          revised: false,
+          output: null,
+        }),
+      },
+    });
+    expect(runResult.chat_output.revised).toBe(false);
+    expect(runResult.prompt).toContain("相手を絞るなら？");
+  });
+
+  it("builds race input from detail without fabricating missing fields and renders PredictionDeskPanel", () => {
+    const detail = {
+      race: {
+        race_id: "r1",
+        race_date_jst: "2026-12-26",
+        track: "高知",
+        race_no: 11,
+        race_name: "テスト特別",
+        scheduled_start_at: "2026-12-26T16:00:00+09:00",
+        surface: "ダート",
+        distance_m: 1400,
+      },
+      entries: [
+        {
+          entry_id: "e1",
+          horse_number: 1,
+          horse_name: "アルファ",
+          jockey: { jockey_name: "赤岡修次" },
+          weight_kg: 56,
+        },
+        {
+          entry_id: "e2",
+          horse_number: 2,
+          horse_name: "ブラボー",
+          jockey: { jockey_name: "宮川実" },
+          weight_kg: 55,
+        },
+      ],
+    };
+
+    const built = buildRaceInputFromDetail(detail);
+    expect(built.going).toBeNull();
+    expect(built.trends).toBeNull();
+    expect(built.horses[0].odds).toBeNull();
+    expect(built.horses[0].unconfirmed_fields).toContain("odds");
+
+    const html = renderToStaticMarkup(
+      createElement(PredictionDeskPanel, {
+        detail,
+        api: async () => ({}),
+        active: false,
+      }),
+    );
+    expect(html).toContain("予想AI窓口");
+    expect(html).toContain("ランナー未起動");
+    expect(html).toContain("暫定");
+    expect(html).toContain("予想を実行");
+    expect(html).toContain("予想AIチャット");
+    expect(html).toContain("real_money: false");
   });
 });
