@@ -116,6 +116,10 @@ export const tableDefinitions = {
     "analysis_id",
     "race_id entry_id result_id horse_id prediction_id predicted_rank predicted_score predicted_win_probability predicted_top3_probability predicted_corner_ranks_json actual_finish_position actual_time_s actual_last_3f_s actual_corner_positions_json actual_margin outcome_categories_json irregular_factors_json irregular_certainty learning_flag analysis_summary prediction_match_assessment analyst evidence_sources_json analysis_at",
   ],
+  horse_notes: [
+    "note_id",
+    "horse_id body tags_json noted_at status withdrawn_at",
+  ],
 } as const;
 export type Table = keyof typeof tableDefinitions;
 /** Columns added after a table first shipped. Existing Sheets tabs may lack
@@ -376,6 +380,7 @@ export const references: Partial<Record<Table, Record<string, Table>>> = {
     result_id: "race_results",
     horse_id: "horses",
   },
+  horse_notes: { horse_id: "horses" },
 };
 export function validateRow(table: Table, row: Row): void {
   requireCondition(row.schema_version === "0.2", "schema_versionは0.2です");

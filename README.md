@@ -89,7 +89,7 @@ npm run dev
 | ------------------- | ------------------------------------------------ |
 | apps/web            | PC・スマホのポータル                             |
 | workers/api         | 認証、直列化、永続ジャーナル、Sheets、業務API    |
-| packages/shared     | データ型、29テーブル、正規化・検証・バックアップ |
+| packages/shared     | データ型、31テーブル、正規化・検証・バックアップ |
 | packages/simulation | seed付き区間Monte Carlo                          |
 | database/sheets     | JSON Schema・旧タブ列対応                        |
 | database/d1         | 移行検証用SQL（本番切替は未実施）                |

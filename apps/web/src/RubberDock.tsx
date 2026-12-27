@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 export interface RubberDockItem {
   id: string;
@@ -24,10 +24,25 @@ const SPRING_DRAG_LEAD: [number, number] = [1100, 56];
 const SPRING_DRAG_TRAIL: [number, number] = [320, 26];
 const SPRING_POP: [number, number] = [520, 16];
 
-const TAB_W = 74;
+const MAX_TAB_W = 74;
 const TAB_H = 54;
 const GAP = 4;
 const DOCK_PAD = 6; // 左右・上下の余白合計 12px
+const EDGE = 6; // 画面端との余白
+
+/** 狭い画面では全タブが画面内に収まる幅まで縮める。 */
+const tabWidth = (count: number) =>
+  Math.min(MAX_TAB_W, Math.floor((document.documentElement.clientWidth - (EDGE + DOCK_PAD) * 2 - (count - 1) * GAP) / Math.max(1, count)));
+function useTabWidth(count: number): number {
+  const [width, setWidth] = useState(() => tabWidth(count));
+  useEffect(() => {
+    const update = () => setWidth(tabWidth(count));
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [count]);
+  return width;
+}
 
 /**
  * Rubber Dock (DesignBookmark Motion インスパイア)
@@ -45,6 +60,7 @@ export function RubberDock({
   onSelect: (id: string) => void;
   navLabel?: string;
 }) {
+  const TAB_W = useTabWidth(items.length);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const groundRef = useRef<HTMLDivElement | null>(null);
   const tabsRef = useRef<HTMLDivElement | null>(null);
@@ -299,7 +315,7 @@ export function RubberDock({
       clickHandlers.forEach(({ btn, fn }) => btn?.removeEventListener("click", fn));
       engineRef.current = null;
     };
-  }, [items.length]);
+  }, [items.length, TAB_W]);
 
   // 外部（ボタンクリックや詳細からの戻りなど）で activeId が変わった場合にピルを追従させる
   useEffect(() => {

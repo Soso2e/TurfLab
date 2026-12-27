@@ -1,3 +1,4 @@
+import { HorseBook } from "./HorseBook";
 import { RaceStatsView, StatsPage } from "./StatsPage";
 import { BoatRaceApp } from "./BoatRaceApp";
 import { isBoatPath, SportSwitch, useSportPath } from "./SportNavigation";
@@ -34,6 +35,7 @@ import {
   IconRefresh,
   IconArrowRight,
   IconZap,
+  IconSearch,
 } from "./Icons";
 import { RubberDock } from "./RubberDock";
 import {
@@ -1252,6 +1254,7 @@ function App() {
   const [tab, setTab] = useState(() =>
     window.location.pathname === "/keiba/practice" ? "practice" : "today",
   );
+  const [bookHorseId, setBookHorseId] = useState<string | null>(null);
   const [statsRaceId, setStatsRaceId] = useState<string | null>(null);
   const [raceTab, setRaceTab] = useState("overview");
   const [date, setDate] = useState(today());
@@ -1545,9 +1548,16 @@ function App() {
     });
   }
   const trackPill = useSlidingPill(trackFilter, [races.length, trackNames.length, tab]);
+  const openHorseBook = (id: string) => {
+    setHorseRuns(null);
+    setBookHorseId(id);
+    setTab("horses");
+    window.scrollTo(0, 0);
+  };
   const dockActiveId = tab === "detail" ? "today" : tab;
   const dockItems = [
     { id: "today", title: "レース", icon: IconRace },
+    { id: "horses", title: "馬図鑑", icon: IconSearch },
     { id: "practice", title: "練習", icon: IconZap },
     { id: "racestats", title: "統計", icon: IconTable },
     { id: "stats", title: "ダッシュボード", icon: IconChart },
@@ -2316,11 +2326,11 @@ function App() {
                 </section>
                 </div>
                 <div className="race-tab-panel" role="tabpanel" id="rp-horses" aria-labelledby="rt-horses" hidden={raceTab !== "horses"}>
-                <RacePastRuns api={api} raceId={String(obj(detail.race).race_id)} />
+                <RacePastRuns api={api} raceId={String(obj(detail.race).race_id)} onOpenBook={openHorseBook} />
                 {horseRuns && (
                   <HorseRunsModal api={api} horseId={horseRuns}
                     before={String(obj(detail.race).race_date_jst ?? "") || null}
-                    onClose={() => setHorseRuns(null)} />
+                    onClose={() => setHorseRuns(null)} onOpenBook={openHorseBook} />
                 )}
                 <section className="panel">
                   <h2>出走馬と過去3走</h2>
@@ -3325,6 +3335,14 @@ function App() {
               </>
             )}
             {tab === "practice" && <KeibaPracticePortal token={token} />}
+            {tab === "horses" && (
+              <HorseBook
+                api={api}
+                horseId={bookHorseId}
+                onHorseChange={setBookHorseId}
+                onOpenRace={(id) => void openRace(id)}
+              />
+            )}
             {tab === "racestats" && (
               <StatsPage
                 api={api}
@@ -3556,6 +3574,7 @@ function App() {
           activeId={dockActiveId}
           onSelect={(id) => {
             setTab(id);
+            if (id === "horses") setBookHorseId(null);
             if (id === "stats") {
               void action(async () => setStats(await api("/stats")));
             }

@@ -1,3 +1,4 @@
+import { addHorseNote, horseBook, horseBookEntry, withdrawHorseNote } from "./horse-book";
 import {
   abortStagedRestore,
   beginStagedRestore,
@@ -220,6 +221,15 @@ export async function route(
     return raceRunView(repo, decodeURIComponent(path.split("/")[2]));
   if (method === "GET" && /^\/horses\/[^/]+\/runs$/.test(path))
     return horseRunView(repo, decodeURIComponent(path.split("/")[2]), url.searchParams.get("before"));
+  const horseBookPath = path.match(/^\/horse-book(?:\/([^/]+)(\/notes(?:\/withdraw)?)?)?$/);
+  if (horseBookPath) {
+    requireCondition(!sheets, "馬図鑑はlocal保存専用です");
+    const id = horseBookPath[1] ? decodeURIComponent(horseBookPath[1]) : null;
+    if (method === "GET" && !id) return horseBook(repo, now);
+    if (method === "GET" && id && !horseBookPath[2]) return horseBookEntry(repo, id, now);
+    if (method === "POST" && id && horseBookPath[2] === "/notes") return addHorseNote(repo, id, input!, now);
+    if (method === "POST" && id && horseBookPath[2]) return withdrawHorseNote(repo, id, input!, now);
+  }
   if (method === "GET" && path === "/horse-result-analysis") {
     requireCondition(!sheets, "馬別結果分析はlocal保存専用です");
     return listHorseResultAnalyses(repo, {
@@ -1086,7 +1096,7 @@ export default {
     const started = Date.now();
     const operation = url.pathname
       .replace(/^\/api/, "")
-      .replace(/\/(races|bets|results|predictions)\/[^/]+/g, "/$1/:id");
+      .replace(/\/(races|bets|results|predictions|horse-book)\/[^/]+/g, "/$1/:id");
     let status = 500;
     let authenticatedRequest = false;
     try {

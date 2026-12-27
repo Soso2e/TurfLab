@@ -23,7 +23,7 @@ function sourcesOf(run: Row): string {
   return [...kinds].map((k) => SOURCE_LABEL[k] ?? k).join("・") || "出典なし";
 }
 
-function RunTable({ runs }: { runs: Row[] }) {
+export function RunTable({ runs }: { runs: Row[] }) {
   if (!runs.length) return <p className="muted">保存された過去走はありません（未取得。0走とは扱いません）。</p>;
   return (
     <div className="table-scroll">
@@ -129,7 +129,7 @@ function JockeyStats({ stats }: { stats: Row[] }) {
   );
 }
 
-export function HorseRunsModal({ api, horseId, before, onClose }: { api: Api; horseId: string; before: string | null; onClose: () => void }) {
+export function HorseRunsModal({ api, horseId, before, onClose, onOpenBook }: { api: Api; horseId: string; before: string | null; onClose: () => void; onOpenBook?: (horseId: string) => void }) {
   const [data, setData] = useState<Row>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -141,7 +141,10 @@ export function HorseRunsModal({ api, horseId, before, onClose }: { api: Api; ho
       <div className="chat-review-dialog run-dialog" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
           <h2>{data ? String(obj(data.horse).horse_name) : "読み込み中"} の過去走</h2>
-          <button className="btn-ghost" onClick={onClose}>閉じる</button>
+          <div>
+            {onOpenBook && <button className="btn-ghost" onClick={() => onOpenBook(horseId)}>馬図鑑で見る</button>}
+            <button className="btn-ghost" onClick={onClose}>閉じる</button>
+          </div>
         </div>
         {error && <p className="error">{error}</p>}
         {data && <>
@@ -164,7 +167,7 @@ export function HorseRunsModal({ api, horseId, before, onClose }: { api: Api; ho
   );
 }
 
-export function RacePastRuns({ api, raceId }: { api: Api; raceId: string }) {
+export function RacePastRuns({ api, raceId, onOpenBook }: { api: Api; raceId: string; onOpenBook?: (horseId: string) => void }) {
   const [data, setData] = useState<Row>();
   const [error, setError] = useState("");
   const [horse, setHorse] = useState<string | null>(null);
@@ -192,7 +195,7 @@ export function RacePastRuns({ api, raceId }: { api: Api; raceId: string }) {
       ))}
       <h3>騎手の傾向（標本数付き）</h3>
       <JockeyStats stats={rows(data.jockey_stats ?? [])} />
-      {horse && <HorseRunsModal api={api} horseId={horse} before={String(data.race_date_jst)} onClose={() => setHorse(null)} />}
+      {horse && <HorseRunsModal api={api} horseId={horse} before={String(data.race_date_jst)} onClose={() => setHorse(null)} onOpenBook={onOpenBook} />}
     </section>
   );
 }
