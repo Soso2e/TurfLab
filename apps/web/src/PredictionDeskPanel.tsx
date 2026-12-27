@@ -9,6 +9,7 @@ import {
   type PredictionDeskRaceInput,
   type PredictionDeskRevision,
 } from "../../../packages/shared/src/prediction-desk";
+import { PredictionDeskOptimizerSummary } from "./HorseTicketOptimizerPanel";
 
 interface RunnerStatus {
   online: boolean;
@@ -1015,6 +1016,15 @@ export function PredictionDeskPanel({
               学習除外ルール: 三連複払戻11,000円超は除外 ／ ファイナルレースは別枠 ／ モデル重み自動変更なし
             </div>
           </div>
+          <PredictionDeskOptimizerSummary
+            horses={raceInput.horses
+              .filter((h) => h.index_score !== null)
+              .map((h) => ({
+                horse_number: h.horse_number,
+                score: h.index_score ?? 50,
+                running_style: "unknown" as const,
+              }))}
+          />
         </section>
       )}
 

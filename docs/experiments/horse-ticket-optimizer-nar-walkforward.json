@@ -1,0 +1,394 @@
+{
+  "generated_at": "2026-12-27T12:15:41.504418+00:00",
+  "source_date_range": {
+    "min": "2026-06-01",
+    "max": "2026-11-15"
+  },
+  "warmup_cutoff": "2026-07-15",
+  "eval_races": 4735,
+  "has_trio_payouts": false,
+  "uses_odds": false,
+  "note": "NAR CSVには三連複払戻列が存在しないため、的中率・確率校正・連敗数のみを大標本で評価。",
+  "calibration": {
+    "harville": {
+      "races": 4735,
+      "trio_log_loss": 4.3375,
+      "top3_brier": 0.1832,
+      "axis_top3_rate": 0.5385
+    },
+    "henery_discount": {
+      "races": 4735,
+      "trio_log_loss": 4.3869,
+      "top3_brier": 0.1851,
+      "axis_top3_rate": 0.5385
+    },
+    "pace_correlated": {
+      "races": 4735,
+      "trio_log_loss": 4.3792,
+      "top3_brier": 0.1848,
+      "axis_top3_rate": 0.5385
+    }
+  },
+  "strategies": [
+    {
+      "strategy": "axis1",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis1",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 774,
+      "hit_rate": 0.1635,
+      "max_losing_streak": 69,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis1",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 932,
+      "hit_rate": 0.1968,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis1",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 6.0,
+      "hit_count": 1212,
+      "hit_rate": 0.256,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis1",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 9.97,
+      "hit_count": 1611,
+      "hit_rate": 0.3402,
+      "max_losing_streak": 23,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis1",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 11.92,
+      "hit_count": 1750,
+      "hit_rate": 0.3696,
+      "max_losing_streak": 23,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 740,
+      "hit_rate": 0.1563,
+      "max_losing_streak": 49,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 3.99,
+      "hit_count": 864,
+      "hit_rate": 0.1825,
+      "max_losing_streak": 49,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 5.89,
+      "hit_count": 1021,
+      "hit_rate": 0.2156,
+      "max_losing_streak": 36,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 8.17,
+      "hit_count": 1116,
+      "hit_rate": 0.2357,
+      "max_losing_streak": 33,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "axis2",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 8.26,
+      "hit_count": 1116,
+      "hit_rate": 0.2357,
+      "max_losing_streak": 33,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "box",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "box",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 742,
+      "hit_rate": 0.1567,
+      "max_losing_streak": 39,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "box",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 890,
+      "hit_rate": 0.188,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0677
+    },
+    {
+      "strategy": "box",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 890,
+      "hit_rate": 0.188,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0677
+    },
+    {
+      "strategy": "box",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 10.0,
+      "hit_count": 1591,
+      "hit_rate": 0.336,
+      "max_losing_streak": 22,
+      "axis_fail_hit_rate": 0.1881
+    },
+    {
+      "strategy": "box",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 10.0,
+      "hit_count": 1591,
+      "hit_rate": 0.336,
+      "max_losing_streak": 22,
+      "axis_fail_hit_rate": 0.1881
+    },
+    {
+      "strategy": "formation",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "formation",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 774,
+      "hit_rate": 0.1635,
+      "max_losing_streak": 69,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "formation",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 943,
+      "hit_rate": 0.1992,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0165
+    },
+    {
+      "strategy": "formation",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 6.0,
+      "hit_count": 1227,
+      "hit_rate": 0.2591,
+      "max_losing_streak": 23,
+      "axis_fail_hit_rate": 0.0384
+    },
+    {
+      "strategy": "formation",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 9.97,
+      "hit_count": 1627,
+      "hit_rate": 0.3436,
+      "max_losing_streak": 16,
+      "axis_fail_hit_rate": 0.1108
+    },
+    {
+      "strategy": "formation",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 11.92,
+      "hit_count": 1777,
+      "hit_rate": 0.3753,
+      "max_losing_streak": 14,
+      "axis_fail_hit_rate": 0.1487
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 740,
+      "hit_rate": 0.1563,
+      "max_losing_streak": 49,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 873,
+      "hit_rate": 0.1844,
+      "max_losing_streak": 49,
+      "axis_fail_hit_rate": 0.0005
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 6.0,
+      "hit_count": 1064,
+      "hit_rate": 0.2247,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0009
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 9.97,
+      "hit_count": 1452,
+      "hit_rate": 0.3067,
+      "max_losing_streak": 23,
+      "axis_fail_hit_rate": 0.0133
+    },
+    {
+      "strategy": "core_focus",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 11.92,
+      "hit_count": 1634,
+      "hit_rate": 0.3451,
+      "max_losing_streak": 19,
+      "axis_fail_hit_rate": 0.0348
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 1,
+      "played_races": 4735,
+      "avg_tickets": 1.0,
+      "hit_count": 334,
+      "hit_rate": 0.0705,
+      "max_losing_streak": 88,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 3,
+      "played_races": 4735,
+      "avg_tickets": 3.0,
+      "hit_count": 774,
+      "hit_rate": 0.1635,
+      "max_losing_streak": 69,
+      "axis_fail_hit_rate": 0.0
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 4,
+      "played_races": 4735,
+      "avg_tickets": 4.0,
+      "hit_count": 943,
+      "hit_rate": 0.1992,
+      "max_losing_streak": 34,
+      "axis_fail_hit_rate": 0.0165
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 6,
+      "played_races": 4735,
+      "avg_tickets": 6.0,
+      "hit_count": 1238,
+      "hit_rate": 0.2615,
+      "max_losing_streak": 23,
+      "axis_fail_hit_rate": 0.0348
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 10,
+      "played_races": 4735,
+      "avg_tickets": 10.0,
+      "hit_count": 1693,
+      "hit_rate": 0.3576,
+      "max_losing_streak": 22,
+      "axis_fail_hit_rate": 0.097
+    },
+    {
+      "strategy": "combo_prob",
+      "tickets": 12,
+      "played_races": 4735,
+      "avg_tickets": 11.98,
+      "hit_count": 1854,
+      "hit_rate": 0.3916,
+      "max_losing_streak": 15,
+      "axis_fail_hit_rate": 0.1213
+    }
+  ]
+}
