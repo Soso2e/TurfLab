@@ -986,6 +986,26 @@ export function PredictionDeskPanel({
                 <strong>不足データ（暫定理由）:</strong> {displayedOutput.missing_data.join(" / ")}
               </div>
             )}
+            {!!displayedOutput.horse_assessments?.length && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>馬番</th><th>能力上限</th><th>安定性</th><th>距離適性</th><th>条件適性</th><th>根拠・シナリオ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayedOutput.horse_assessments.map((a) => (
+                      <tr key={a.horse_number}>
+                        <td>{a.horse_number}</td><td>{a.ability_ceiling}</td><td>{a.consistency}</td>
+                        <td>{a.distance_fit}</td><td>{a.condition_fit}</td>
+                        <td>{a.ceiling_evidence} / {a.consistency_evidence} / 好走: {a.scenario} / リスク: {a.risk}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {displayedOutput.pattern_warnings.length > 0 && (
               <div style={{ color: "#ffd27d" }}>
                 <strong>パターン警告:</strong> {displayedOutput.pattern_warnings.join(" / ")}
