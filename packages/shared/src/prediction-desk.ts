@@ -117,7 +117,30 @@ export interface PredictionPaceScenario {
   unfavored: number[];
 }
 
+export type EvidenceLevel = "high" | "medium" | "low" | "unknown";
+
+/** 定性診断。既存の固定6項目スコア・確率・モデル重みとは独立。 */
+export interface HorseUpsideAssessment {
+  horse_number: number;
+  ability_ceiling: EvidenceLevel;
+  consistency: EvidenceLevel;
+  distance_fit: EvidenceLevel;
+  condition_fit: EvidenceLevel;
+  ceiling_evidence: string;
+  consistency_evidence: string;
+  scenario: string;
+  risk: string;
+}
+
+export interface TrioCoverageExclusion {
+  selections: number[];
+  reason: string;
+}
+
 export interface PredictionDeskOutput {
+  // 旧履歴に存在しない項目は互換性のため optional。
+  horse_assessments?: HorseUpsideAssessment[];
+  coverage_exclusions?: TrioCoverageExclusion[];
   bet_pattern: PredictionBetPattern;
   axis: PredictionPick[];
   partners: PredictionPick[];
@@ -576,6 +599,7 @@ export function buildPredictionDeskPrompt(params: {
     oddsRows,
     "",
     "# 出力指示",
+    "全頭の能力上限・安定性・距離適性・条件適性を独立評価し horse_assessments に記録。軸と相手は優先順。三連複の本線2頭＋各候補を比較し、不採用は coverage_exclusions に具体的理由を記録。点数や金額を増やさず検討してください。",
     "余計な文章を添えず、システムプロンプトの出力JSONスキーマに従った有効なJSONオブジェクトのみを返してください。",
   ].join("\n");
 }
@@ -688,6 +712,113 @@ export function validateBetPattern(
   return warnings;
 }
 
+function parseHorseAssessments(
+  value: unknown,
+  horseMap: Map<number, PredictionDeskHorseInput>,
+): HorseUpsideAssessment[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("horse_assessmentsは配列が必要です");
+  const seen = new Set<number>();
+  return value.map((item, idx) => {
+    const a = asObj(item, `horse_assessments[${idx}]`);
+    const n = Number(a.horse_number);
+    if (!Number.isInteger(n) || !horseMap.has(n) || seen.has(n)) {
+      throw new Error(`horse_assessments: 不明または重複する馬番${n}`);
+    }
+    seen.add(n);
+    const level = (field: string): EvidenceLevel => {
+      const v = a[field];
+      if (v === "high" || v === "medium" || v === "low" || v === "unknown") return v;
+      throw new Error(`horse_assessments: ${n}番の${field}が不正です`);
+    };
+    const evidence = (field: string): string => {
+      const v = asOptionalText(a[field]);
+      if (!v) throw new Error(`horse_assessments: ${n}番の${field}が必要です`);
+      return v;
+    };
+    return {
+      horse_number: n,
+      ability_ceiling: level("ability_ceiling"),
+      consistency: level("consistency"),
+      distance_fit: level("distance_fit"),
+      condition_fit: level("condition_fit"),
+      ceiling_evidence: evidence("ceiling_evidence"),
+      consistency_evidence: evidence("consistency_evidence"),
+      scenario: evidence("scenario"),
+      risk: evidence("risk"),
+    };
+  });
+}
+
+function trioKey(numbers: number[]): string {
+  return [...numbers].sort((a, b) => a - b).join("-");
+}
+
+function parseCoverageExclusions(
+  value: unknown,
+  horseMap: Map<number, PredictionDeskHorseInput>,
+): TrioCoverageExclusion[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("coverage_exclusionsは配列が必要です");
+  const seen = new Set<string>();
+  return value.map((item, idx) => {
+    const e = asObj(item, `coverage_exclusions[${idx}]`);
+    const selections = Array.isArray(e.selections) ? e.selections.map(Number) : [];
+    const reason = asOptionalText(e.reason);
+    const key = trioKey(selections);
+    if (selections.length !== 3 || new Set(selections).size !== 3 ||
+        selections.some((n) => !Number.isInteger(n) || !horseMap.has(n)) ||
+        !reason || seen.has(key)) {
+      throw new Error(`coverage_exclusions[${idx}]が不正または重複しています`);
+    }
+    seen.add(key);
+    return { selections: [...selections].sort((a, b) => a - b), reason };
+  });
+}
+
+/**
+ * 穴馬の選定と組合せの採用を別々に診断する。
+ * 予算・券種・買い目・重みは変更しない。オッズも使用しない。
+ */
+export function auditPredictionCoverage(params: {
+  axis: PredictionPick[];
+  partners: PredictionPick[];
+  longshots: PredictionPick[];
+  bets: PredictionDeskBet[];
+  assessments: HorseUpsideAssessment[];
+  exclusions: TrioCoverageExclusion[];
+}): string[] {
+  const { axis, partners, longshots, bets, assessments, exclusions } = params;
+  const warnings: string[] = [];
+  if (bets.length === 0) return warnings; // 明示的な見送りを尊重
+  const candidates = new Set([...axis, ...partners, ...longshots].map((p) => p.horse_number));
+  const trioBets = bets.filter((b) => b.ticket_type === "trio");
+  const keys = new Set(trioBets.map((b) => trioKey(b.selections)));
+  if (keys.size !== trioBets.length) warnings.push("三連複に同一組合せの重複があります");
+  for (const a of assessments) {
+    if (a.ability_ceiling === "high" &&
+        (a.distance_fit === "high" || a.distance_fit === "medium") &&
+        !candidates.has(a.horse_number)) {
+      warnings.push(`${a.horse_number}番: 能力上限・距離適性が高い候補を不採用。根拠とリスクを再確認してください`);
+    }
+  }
+  if (trioBets.length === 0) return warnings;
+  const first = axis[0]?.horse_number;
+  const second = [...axis.slice(1), ...partners].find((p) => p.horse_number !== first)?.horse_number;
+  if (first === undefined || second === undefined) return warnings;
+  const excluded = new Map(exclusions.map((e) => [trioKey(e.selections), e.reason]));
+  for (const n of candidates) {
+    if (n === first || n === second) continue;
+    const key = trioKey([first, second, n]);
+    if (keys.has(key)) continue;
+    const reason = excluded.get(key);
+    warnings.push(reason
+      ? `本線2頭＋候補 ${key}: 比較のうえ不採用（${reason}）`
+      : `組合せ漏れ確認: ${key}（本線2頭＋候補）。同点数内で比較するか不採用理由を記録してください`);
+  }
+  return warnings;
+}
+
 export function parsePredictionDeskOutput(
   raw: unknown,
   raceInput: PredictionDeskRaceInput,
@@ -711,6 +842,8 @@ export function parsePredictionDeskOutput(
   const partners = parsePicks(obj.partners, horseMap, "partners");
   const longshots = parsePicks(obj.longshots, horseMap, "longshots");
   const bets = parseBets(obj.bets, horseMap);
+  const assessments = parseHorseAssessments(obj.horse_assessments, horseMap);
+  const exclusions = parseCoverageExclusions(obj.coverage_exclusions, horseMap);
 
   const rationale = asOptionalText(obj.rationale);
   if (!rationale) {
@@ -747,10 +880,20 @@ export function parsePredictionDeskOutput(
   const isProvisional =
     evalChecklist.is_provisional || missingData.length > 0 || obj.is_provisional === true;
 
-  const patternWarnings = validateBetPattern(betPattern, bets);
+  const patternWarnings = [
+    ...validateBetPattern(betPattern, bets),
+    ...auditPredictionCoverage({ axis, partners, longshots, bets, assessments, exclusions }),
+  ];
+  const assessed = new Set(assessments.map((a) => a.horse_number));
+  const missingAssessments = raceInput.horses.filter((h) => !assessed.has(h.horse_number));
+  if (missingAssessments.length > 0) {
+    patternWarnings.push(`能力上限・安定性の独立評価未記録: ${missingAssessments.map((h) => h.horse_number).join(",")}番（診断未完了）`);
+  }
 
   return {
     bet_pattern: betPattern,
+    horse_assessments: assessments,
+    coverage_exclusions: exclusions,
     axis,
     partners,
     longshots,
@@ -869,6 +1012,8 @@ export function toManualRecordPayload(
       odds_reviewed_last: output.odds_reviewed_last,
       missing_data: output.missing_data,
       pattern_warnings: output.pattern_warnings,
+      horse_assessments: output.horse_assessments ?? [],
+      coverage_exclusions: output.coverage_exclusions ?? [],
       source: raceInput.source,
       source_url: raceInput.source_url,
       retrieved_at: raceInput.retrieved_at,
@@ -1006,6 +1151,7 @@ export function buildPredictionDeskChatPrompt(params: {
     userMessage.trim(),
     "",
     "# チャット応答・買い目改訂の出力指示",
+    "全頭の能力上限・安定性・距離適性・条件適性を独立評価し horse_assessments に記録。軸と相手は優先順。三連複の本線2頭＋各候補を比較し、不採用は coverage_exclusions に具体的理由を記録。点数や金額を増やさず検討してください。",
     "ルール集を厳守し（real_money: false 固定、モデル重みの自動変更禁止、推測で埋めない、不足があれば is_provisional: true）、",
     "余計な前置きを添えず、次のJSONオブジェクトのみを返してください。",
     "買い目・軸・相手・根拠のいずれかを変更する場合は revised: true にして output に完全な予想JSONを入れてください。",
