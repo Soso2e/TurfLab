@@ -29,6 +29,8 @@ as-of特徴量（発走前フィールドのみ）──→ 予想者M（数式�
 npm run forecast:backtest -- --csv-dir <nar-archive> --out report.json --state-dir <state> [--ablate]
 # 最終ホールドアウトは一度だけ（2回目は拒否）
 npm run forecast:backtest -- --csv-dir ... --state-dir <state> --mode final
+# 馬連・三連複・三連単の買い方の比較（開発期間のみ。確定オッズを使う事後評価で、最終ホールドアウトは読まない）
+python scripts/python/forecast_lab/cli.py tickets --csv-dir <nar-csv> --odds-dir <nar-archive> --out tickets.json
 # 発走前: Mの予想を生成して凍結
 npm run forecast:predict -- --csv-dir <nar-archive> --pack pack.json --out forecast.json --cutoff-at <ISO>
 npm run forecast:lock   -- --root <exchange> --file forecast.json

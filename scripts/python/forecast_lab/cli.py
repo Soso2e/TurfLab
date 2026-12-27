@@ -16,6 +16,7 @@ from forecast_lab.audit import audit  # noqa: E402
 from forecast_lab.bridge import bridge_compare  # noqa: E402
 from forecast_lab.evaluate import run_backtest  # noqa: E402
 from forecast_lab.source import load_runs  # noqa: E402
+from forecast_lab.tickets import run_ticket_study  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     br = sub.add_parser("bridge", help="read-only: compare 6-eval softmax (exchange/outcomes) vs M forecast")
     br.add_argument("--exchange-dir", required=True, help="path to exchange root (read-only)")
     br.add_argument("--out", required=True)
+    t = sub.add_parser("tickets", help="dev window only: quinella/trio/trifecta buying rules against final odds")
+    t.add_argument("--csv-dir", required=True)
+    t.add_argument("--odds-dir", required=True, help="folder with *_odds.zip or *_odds.csv (read-only)")
+    t.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "backtest":
         runs, prov = load_runs(Path(a.csv_dir))
@@ -55,6 +60,12 @@ def main(argv: list[str] | None = None) -> int:
         rep = audit(runs, provenance=prov)
         Path(a.out).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps({k: rep.get(k) for k in ("status", "runs", "races_usable", "date_range", "missing_rate", "name_identity")}, ensure_ascii=False, indent=1)[:3000])
+        return 0
+    if a.cmd == "tickets":
+        runs, prov = load_runs(Path(a.csv_dir))
+        rep = {**run_ticket_study(runs, Path(a.odds_dir)), "provenance": prov}
+        Path(a.out).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(json.dumps({k: rep.get(k) for k in ("status", "window", "win_log_loss", "buy_every_ticket_roi")}, ensure_ascii=False, indent=1))
         return 0
     if a.cmd == "predict":
         rec = predict_mod.run(Path(a.csv_dir), Path(a.pack), Path(a.out), a.cutoff_at, a.generated_at)
