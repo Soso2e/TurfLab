@@ -3,26 +3,8 @@ import csv
 import io
 import re
 
-from .source import staged_copy
+from .source import corner_ranks, race_row_corners, staged_copy  # noqa: F401 (corner_ranks is re-exported)
 from analyze_history import decode_csv_bytes, norm_date, norm_text, norm_track, norm_surface, parse_int, load_nar_csv_dir
-
-TOKEN = re.compile(r"\((?:\*?\d+,)*\*?\d+\)|\*?\d+")
-
-
-def corner_ranks(text):
-    text = norm_text(text)
-    if re.sub(r"[,=\-\s]", "", TOKEN.sub("", text)):
-        return {}
-    ranks, rank = {}, 1
-    for item in TOKEN.findall(text):
-        numbers = [int(n) for n in re.findall(r"\d+", item)]
-        for number in numbers:
-            if number in ranks or number <= 0:
-                return {}
-            ranks[number] = rank
-        rank += len(numbers)
-    return ranks
-
 
 def load_archive(path):
     with staged_copy(path) as (staged, provenance):
@@ -35,8 +17,7 @@ def load_archive(path):
                 key = (norm_track(row["競馬場"]), norm_date(row["競走年月日"]), parse_int(row["レース番号"]))
                 if not key[1] or not key[2]:
                     continue
-                corners = [(norm_text(row.get(f"コーナー名称{i}")), corner_ranks(row.get(f"コーナー通過順{i}") or ""))
-                           for i in range(1, 9) if re.search(r"[1-4](?:角|コーナー)$", norm_text(row.get(f"コーナー名称{i}")))]
+                corners = race_row_corners(row)
                 value = {
                     "corners_by_gate": corners, "weather": norm_text(row.get("天候")) or None,
                     "race_class": norm_text(row.get("条件")) or None,
