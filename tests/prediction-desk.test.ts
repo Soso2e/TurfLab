@@ -276,6 +276,37 @@ describe("prediction-desk checklist, prompt ordering, and governance", () => {
 });
 
 describe("prediction-desk runner model selection and fallback", () => {
+  it("accepts a two-horse quinella and rejects three horses on it", () => {
+    const race = normalizeRaceInput(sampleCompleteRaceInput());
+    const checklist = evaluatePredictionChecklist(race);
+    const bet = { ticket_type: "quinella", selections: [2, 1], suggested_amount_yen: 100, bucket: "solid", reason: "上位2頭" };
+    const output = parsePredictionDeskOutput(samplePukupukutanOutput({ bet_pattern: "custom", bets: [bet] }), race, checklist);
+    expect(output.bets[0]).toMatchObject({ ticket_type: "quinella", selections: [1, 2] });
+    expect(() => parsePredictionDeskOutput(
+      samplePukupukutanOutput({ bet_pattern: "custom", bets: [{ ...bet, selections: [1, 2, 3] }] }), race, checklist,
+    )).toThrow("2頭");
+  });
+
+  it("hands stored past runs to the AI without the race's own result, odds or popularity", () => {
+    const run = (run_date_jst: string, finish_position: number) => ({
+      run_date_jst, finish_position, track: "高知", surface: "dirt", distance_m: 1400, field_size: 10, going: "良",
+      finish_time_s: 91.2, last_3f_s: 39.5, corner_positions_json: [3, 2], popularity: 7, win_odds: 45.6,
+    });
+    const built = buildRaceInputFromDetail({
+      race: { race_date_jst: "2026-12-26", track: "高知", race_no: 11, race_name: "テスト" },
+      entries: [
+        { horse_number: 1, horse_name: "アルファ", past3: [run("2026-11-01", 4), run("2026-12-26", 1), run("2026-12-05", 2)] },
+        { horse_number: 2, horse_name: "ブラボー", past3: [] },
+      ],
+    });
+    const text = built.horses[0].recent_runs!;
+    expect(text.startsWith("2026-12-05 高知ダ1400m 良 2着/10頭 91.2秒 上がり39.5 通過3-2 / 2026-11-01")).toBe(true);
+    expect(text).not.toContain("2026-12-26");
+    expect(text).not.toMatch(/45\.6|人気/);
+    expect(built.horses[0].unconfirmed_fields).not.toContain("recent_runs");
+    expect(built.horses[1].unconfirmed_fields).toContain("recent_runs");
+  });
+
   it("orders default Antigravity Helium -> Hydrogen -> Codex fallback", () => {
     const candidates = resolvePredictionDeskModelCandidates(undefined, {});
     expect(candidates[0]).toEqual({ provider: "gemini", model: DEFAULT_PREDICTION_DESK_MODELS[0] });
@@ -284,14 +315,14 @@ describe("prediction-desk runner model selection and fallback", () => {
   });
 
   it("falls back automatically when primary model hits quota error", async () => {
-    const candidates = resolvePredictionDeskModelCandidates("gemini-4-helium-medium", {});
+    const candidates = resolvePredictionDeskModelCandidates("gemini-helium-medium", {});
     const invoked = await invokeWithQuotaFallback({
       directory: ".tmp/test-fallback",
       prompt: "test",
       candidates,
       deps: {
         geminiRunner: async (_dir, _prompt, model) => {
-          if (model === "gemini-4-helium-medium") {
+          if (model === "gemini-helium-medium") {
             throw new Error("QUOTA_EXHAUSTED");
           }
           return samplePukupukutanOutput();
@@ -381,8 +412,8 @@ describe("prediction-desk API job lifecycle and manual record / settlement / rev
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          selected_model: "gemini-4-helium-medium",
-          model_selection_log: ["gemini:gemini-4-helium-medium:ok"],
+          selected_model: "gemini-helium-medium",
+          model_selection_log: ["gemini:gemini-helium-medium:ok"],
           output: samplePukupukutanOutput(),
           register_manual_record: true,
         }),
@@ -536,7 +567,7 @@ describe("prediction-desk chat, revision versioning, runner heartbeat, and UI", 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          selected_model: "gemini-4-helium-medium",
+          selected_model: "gemini-helium-medium",
           output: samplePukupukutanOutput(),
         }),
       }),
@@ -592,7 +623,7 @@ describe("prediction-desk chat, revision versioning, runner heartbeat, and UI", 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          selected_model: "gemini-4-helium-medium",
+          selected_model: "gemini-helium-medium",
           chat_output: {
             reply: "稍重残りを反映し、前残りの4番を本線相手に繰り上げてv2を作成しました。",
             revised: true,

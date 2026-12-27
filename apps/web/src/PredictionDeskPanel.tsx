@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "../../../packages/shared/src/domain";
 import {
+  PREDICTION_TICKET_LABELS,
   evaluatePredictionChecklist,
   predictionDeskRaceKey,
   type PredictionDeskChatMessage,
@@ -109,6 +110,36 @@ function formatJstTime(iso: string | null | undefined): string {
   });
 }
 
+/** Stored past runs, newest first. Runs on or after the race date are results the AI must not see;
+ * popularity and odds of past runs stay out because odds are only looked at last. */
+export function describeStoredRuns(past: Row[], raceDate: string): string | null {
+  const runs = past
+    .map((r) => ({ r, date: asStr(r.run_date_jst) }))
+    .filter((x): x is { r: Row; date: string } => x.date !== null && x.date < raceDate)
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 3)
+    .map(({ r, date }) => {
+      const surface = r.surface === "dirt" ? "ダ" : r.surface === "turf" ? "芝" : "";
+      const course = `${asStr(r.track) ?? ""}${surface}${asNum(r.distance_m) ? `${asNum(r.distance_m)}m` : ""}`;
+      const finish = asNum(r.finish_position);
+      const field = asNum(r.field_size);
+      const time = asNum(r.finish_time_s);
+      const last3f = asNum(r.last_3f_s);
+      const corners = Array.isArray(r.corner_positions_json) ? r.corner_positions_json.join("-") : "";
+      return [
+        date,
+        course,
+        asStr(r.race_class),
+        asStr(r.going),
+        finish !== null ? `${finish}着${field ? `/${field}頭` : ""}` : "着順未確認",
+        time ? `${time.toFixed(1)}秒` : null,
+        last3f ? `上がり${last3f.toFixed(1)}` : null,
+        corners ? `通過${corners}` : null,
+      ].filter(Boolean).join(" ");
+    });
+  return runs.length > 0 ? runs.join(" / ") : null;
+}
+
 export function buildRaceInputFromDetail(
   detail: Row,
   evaluations: Row[] = [],
@@ -178,7 +209,7 @@ export function buildRaceInputFromDetail(
               return `${trackName}${dist} ${finish}着`.trim();
             })
             .join(" / ")
-        : null);
+        : describeStoredRuns(asRows(e.past3), dateJst));
 
     const ev = evalByHorse.get(horseNumber);
     const indexScore =
@@ -955,7 +986,7 @@ export function PredictionDeskPanel({
                 <tbody>
                   {displayedOutput.bets.map((b, idx) => (
                     <tr key={`${b.ticket_type}-${b.selections.join("-")}-${idx}`}>
-                      <td>{b.ticket_type === "trifecta" ? "三連単" : "三連複"}</td>
+                      <td>{PREDICTION_TICKET_LABELS[b.ticket_type] ?? b.ticket_type}</td>
                       <td>{BUCKET_LABELS[b.bucket] ?? b.bucket}</td>
                       <td>{b.selections.join("-")}</td>
                       <td>{b.suggested_amount_yen}円</td>
