@@ -1,8 +1,7 @@
 import { HorseBook } from "./HorseBook";
 import { RaceStatsView, StatsPage } from "./StatsPage";
-import { BoatRaceApp } from "./BoatRaceApp";
 import { isBoatPath, SportSwitch, useSportPath } from "./SportNavigation";
-import React, { useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   arr,
@@ -11,6 +10,8 @@ import {
   type Row,
   type Json,
 } from "../../../packages/shared/src/domain";
+// 競馬の画面も競技切替や表の見た目に使うので、競艇の部品と一緒に分割しない
+import "./boatrace.css";
 import "./style.css";
 import { HorseNo, Mark, markOf, ProbBar, TicketChip, countdownInfo, ticketTypeName } from "./RaceUi";
 import { RaceImportWizard } from "./RaceImportWizard";
@@ -18,8 +19,6 @@ import { CourseSchematic } from "./CourseSchematic";
 import { MobileRaceBrief } from "./MobileRaceBrief";
 import { GitHubSyncStatus } from "./GitHubSyncStatus";
 import { LocalPredictionStatus } from "./LocalPredictionStatus";
-import { DatabaseExplorer } from "./DatabaseExplorer";
-import { KeibaPracticePortal } from "./KeibaPracticePortal";
 import { PredictionDeskPanel } from "./PredictionDeskPanel";
 import { HorseResultAnalysisPanel } from "./HorseResultAnalysis";
 import { HorseRunsModal, RacePastRuns } from "./PastRuns";
@@ -50,6 +49,11 @@ import {
   ParallaxCard,
   useSlidingPill,
 } from "./Motion";
+
+// 単独の画面でだけ使う大きな部品は、その画面を開いたときに読み込む
+const BoatRaceApp = lazy(() => import("./BoatRaceApp").then((module) => ({ default: module.BoatRaceApp })));
+const DatabaseExplorer = lazy(() => import("./DatabaseExplorer").then((module) => ({ default: module.DatabaseExplorer })));
+const KeibaPracticePortal = lazy(() => import("./KeibaPracticePortal").then((module) => ({ default: module.KeibaPracticePortal })));
 const MARK_RANK_MAP: Record<string, number> = {
   "◎": 1,
   "○": 2,
@@ -3334,7 +3338,11 @@ function App() {
                 )}
               </>
             )}
-            {tab === "practice" && <KeibaPracticePortal token={token} />}
+            {tab === "practice" && (
+              <Suspense fallback={<p role="status">答え合わせ学習ポータルを読み込み中</p>}>
+                <KeibaPracticePortal token={token} />
+              </Suspense>
+            )}
             {tab === "horses" && (
               <HorseBook
                 api={api}
@@ -3352,11 +3360,13 @@ function App() {
               />
             )}
             {tab === "db" && (
-              <DatabaseExplorer
-                api={api}
-                onError={setError}
-                onNotice={setNotice}
-              />
+              <Suspense fallback={<p role="status">データベースを読み込み中</p>}>
+                <DatabaseExplorer
+                  api={api}
+                  onError={setError}
+                  onNotice={setNotice}
+                />
+              </Suspense>
             )}
             {tab === "settings" && (
               <>
@@ -3594,7 +3604,9 @@ function App() {
 }
 function TurfLab() {
   const pathname = useSportPath();
-  return isBoatPath(pathname) ? <BoatRaceApp pathname={pathname} /> : <App />;
+  return isBoatPath(pathname)
+    ? <Suspense fallback={<p role="status">競艇の画面を読み込み中</p>}><BoatRaceApp pathname={pathname} /></Suspense>
+    : <App />;
 }
 
 createRoot(document.getElementById("root")!).render(<TurfLab />);

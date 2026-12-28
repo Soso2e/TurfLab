@@ -26,7 +26,6 @@ import {
   type BoatRaceTimeBand,
   type BoatRaceViewMode,
 } from "./boatrace-schedule";
-import "./boatrace.css";
 
 const BASE = "/boatrace";
 const today = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
