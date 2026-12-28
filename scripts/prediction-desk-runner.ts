@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -275,6 +275,133 @@ export async function runPredictionDeskChatJob(params: {
   };
 }
 
+export function computeBackoffMs(
+  consecutiveErrors: number,
+  baseMs = 3000,
+  maxMs = 30_000,
+): number {
+  const safeBase = Math.max(500, baseMs);
+  const safeMax = Math.max(safeBase, maxMs);
+  if (consecutiveErrors <= 0) return safeBase;
+  const factor = Math.pow(2, Math.min(consecutiveErrors - 1, 6));
+  return Math.min(safeMax, Math.round(safeBase * factor));
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
+
+export async function acquireWorkerLock(
+  lockPath: string,
+  pid = process.pid,
+): Promise<{ acquired: boolean; archivedStalePid: number | null }> {
+  await mkdir(path.dirname(lockPath), { recursive: true });
+  let archivedStalePid: number | null = null;
+  try {
+    const existing = (await readFile(lockPath, "utf8")).trim();
+    const existingPid = Number(existing);
+    if (existingPid > 0 && existingPid !== pid && isProcessAlive(existingPid)) {
+      return { acquired: false, archivedStalePid: null };
+    }
+    if (existingPid > 0 && existingPid !== pid) {
+      archivedStalePid = existingPid;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== "ENOENT") throw error;
+  }
+  await writeFile(lockPath, `${pid}\n`, "utf8");
+  return { acquired: true, archivedStalePid };
+}
+
+export async function releaseWorkerLock(
+  lockPath: string,
+  pid = process.pid,
+): Promise<void> {
+  try {
+    const existing = (await readFile(lockPath, "utf8")).trim();
+    if (Number(existing) === pid) {
+      await unlink(lockPath);
+    }
+  } catch {
+    // ignore missing or already-removed lock
+  }
+}
+
+export async function sleepWithAbort(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function runWorkerLoop(params: {
+  runOnce: () => Promise<boolean>;
+  heartbeat?: () => Promise<void>;
+  intervalMs?: number;
+  maxBackoffMs?: number;
+  signal?: AbortSignal;
+  onError?: (error: unknown, consecutiveErrors: number, delayMs: number) => void;
+  maxIterations?: number;
+}): Promise<{ iterations: number; errors: number; consecutiveErrors: number }> {
+  const intervalMs = Math.max(50, params.intervalMs ?? 3000);
+  const maxBackoffMs = Math.max(intervalMs, params.maxBackoffMs ?? 30_000);
+  let iterations = 0;
+  let errors = 0;
+  let consecutiveErrors = 0;
+
+  while (!params.signal?.aborted) {
+    if (params.maxIterations !== undefined && iterations >= params.maxIterations) {
+      break;
+    }
+    iterations += 1;
+    let delayMs = intervalMs;
+    try {
+      const processed = await params.runOnce();
+      consecutiveErrors = 0;
+      if (processed) {
+        // 連続ジョブがある場合は即座に次を取得
+        delayMs = 0;
+      } else if (params.heartbeat) {
+        await params.heartbeat().catch(() => {});
+      }
+    } catch (error) {
+      errors += 1;
+      consecutiveErrors += 1;
+      delayMs = computeBackoffMs(consecutiveErrors, intervalMs, maxBackoffMs);
+      params.onError?.(error, consecutiveErrors, delayMs);
+    }
+
+    if (params.signal?.aborted) break;
+    if (params.maxIterations !== undefined && iterations >= params.maxIterations) {
+      break;
+    }
+    if (delayMs > 0) {
+      await sleepWithAbort(delayMs, params.signal);
+    }
+  }
+
+  return { iterations, errors, consecutiveErrors };
+}
+
 async function runCli(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -440,13 +567,84 @@ async function runCli(): Promise<void> {
     };
 
     if (values.loop) {
-      console.log(JSON.stringify({ status: "started", worker_id: values["worker-id"], interval_ms: intervalMs }));
-      while (true) {
-        await runOnce().catch((err) => {
-          console.error(err instanceof Error ? err.message : String(err));
-        });
-        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      const lockPath = path.join(dataHome, "prediction-desk", "worker.lock");
+      const lock = await acquireWorkerLock(lockPath);
+      if (!lock.acquired) {
+        throw new Error(`PREDICTION_DESK_WORKER_ALREADY_RUNNING(${lockPath})`);
       }
+      if (lock.archivedStalePid !== null) {
+        console.log(
+          JSON.stringify({
+            status: "recovered_stale_lock",
+            stale_pid: lock.archivedStalePid,
+          }),
+        );
+      }
+      const controller = new AbortController();
+      const onSignal = (signal: NodeJS.Signals) => {
+        console.log(
+          JSON.stringify({
+            status: "stopping",
+            worker_id: values["worker-id"],
+            signal,
+          }),
+        );
+        controller.abort();
+      };
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
+
+      console.log(
+        JSON.stringify({
+          status: "started",
+          worker_id: values["worker-id"],
+          interval_ms: intervalMs,
+          pid: process.pid,
+        }),
+      );
+      try {
+        await runWorkerLoop({
+          runOnce,
+          heartbeat: async () => {
+            const hb = await api("/prediction-desk/worker/heartbeat", {
+              worker_id: values["worker-id"],
+            });
+            if (typeof hb.requeued_stale_count === "number" && hb.requeued_stale_count > 0) {
+              console.log(
+                JSON.stringify({
+                  status: "requeued_stale_jobs",
+                  count: hb.requeued_stale_count,
+                  job_ids: hb.requeued_job_ids ?? [],
+                }),
+              );
+            }
+          },
+          intervalMs,
+          maxBackoffMs: 30_000,
+          signal: controller.signal,
+          onError: (err, consecutiveErrors, delayMs) => {
+            console.error(
+              JSON.stringify({
+                status: "loop_error",
+                consecutive_errors: consecutiveErrors,
+                next_retry_ms: delayMs,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          },
+        });
+      } finally {
+        process.removeListener("SIGINT", onSignal);
+        process.removeListener("SIGTERM", onSignal);
+        await releaseWorkerLock(lockPath);
+        console.log(
+          JSON.stringify({
+            status: "stopped",
+            worker_id: values["worker-id"],
+          }),
+        );
+      }
+      return;
     }
 
     await runOnce();

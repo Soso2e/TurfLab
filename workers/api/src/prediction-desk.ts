@@ -5,6 +5,7 @@ import {
   PREDICTION_RULES_DOC_PATH,
   PREDICTION_SYSTEM_PROMPT_DOC_PATH,
   TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN,
+  buildPredictionComparison,
   buildPredictionDeskChatPrompt,
   buildPredictionDeskPrompt,
   evaluatePredictionChecklist,
@@ -17,10 +18,14 @@ import {
   toManualResultReviewMetadata,
   type PredictionChecklistResult,
   type PredictionDeskChatMessage,
+  type PredictionDeskComparisonSummary,
+  type PredictionDeskFetchResult,
+  type PredictionDeskHorseInput,
   type PredictionDeskJobKind,
   type PredictionDeskOutput,
   type PredictionDeskRaceInput,
   type PredictionDeskRevision,
+  type PredictionDeskSourceSummary,
 } from "../../../packages/shared/src/prediction-desk";
 import { DomainError, type Row } from "../../../packages/shared/src/domain";
 import type { Repository } from "../../../packages/shared/src/repository";
@@ -37,11 +42,14 @@ export interface PredictionDeskRunnerStatus {
   last_seen_at: string | null;
   worker_id: string | null;
   stale_after_ms: number;
+  requeued_stale_count?: number;
+  last_requeued_at?: string | null;
 }
 
 export interface PredictionDeskJob {
   job_id: string;
   kind: PredictionDeskJobKind;
+  batch_id?: string | null;
   race_key: string;
   status: PredictionDeskJobStatus;
   created_at: string;
@@ -91,6 +99,7 @@ const STORAGE_KEY_SESSIONS = "prediction-desk-sessions";
 const STORAGE_KEY_RUNNER = "prediction-desk-runner";
 const MAX_STORED_JOBS = 100;
 const RUNNER_STALE_AFTER_MS = 30_000;
+export const STALE_RUNNING_JOB_MS = 10 * 60 * 1000;
 
 const FALLBACK_RULES_NOTICE =
   "（注）実行時はリポジトリの docs/prediction-rules.md を必ず読み込んで適用してください。";
@@ -125,6 +134,41 @@ function generateJobId(now: string, race: PredictionDeskRaceInput): string {
   return `desk-${race.date_jst}-${race.race_no}r-${stamp}-${rand}`;
 }
 
+function generateBatchId(now: string, race: PredictionDeskRaceInput): string {
+  const stamp = now.replace(/[-:.TZ]/g, "").slice(0, 14);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `batch-${race.date_jst}-${race.race_no}r-${stamp}-${rand}`;
+}
+
+function asText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function safeParseJsonObj(value: unknown): Row {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Row;
+  }
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Row;
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 export class PredictionDeskStore {
   constructor(private storage: PredictionDeskStorage) {}
 
@@ -154,16 +198,31 @@ export class PredictionDeskStore {
   private async recordHeartbeat(
     workerId: string,
     now: string,
+    requeuedStaleCount = 0,
   ): Promise<PredictionDeskRunnerStatus> {
+    const prev = await this.storage.get<{
+      requeued_stale_count?: number;
+      last_requeued_at?: string | null;
+    }>(STORAGE_KEY_RUNNER);
+    const totalRequeued =
+      (typeof prev?.requeued_stale_count === "number"
+        ? prev.requeued_stale_count
+        : 0) + requeuedStaleCount;
+    const lastRequeuedAt =
+      requeuedStaleCount > 0 ? now : (prev?.last_requeued_at ?? null);
     await this.storage.put(STORAGE_KEY_RUNNER, {
       worker_id: workerId,
       last_seen_at: now,
+      requeued_stale_count: totalRequeued,
+      last_requeued_at: lastRequeuedAt,
     });
     return {
       online: true,
       last_seen_at: now,
       worker_id: workerId,
       stale_after_ms: RUNNER_STALE_AFTER_MS,
+      requeued_stale_count: totalRequeued,
+      last_requeued_at: lastRequeuedAt,
     };
   }
 
@@ -173,6 +232,8 @@ export class PredictionDeskStore {
     const raw = await this.storage.get<{
       worker_id?: string | null;
       last_seen_at?: string | null;
+      requeued_stale_count?: number;
+      last_requeued_at?: string | null;
     }>(STORAGE_KEY_RUNNER);
     const lastSeenAt = typeof raw?.last_seen_at === "string" ? raw.last_seen_at : null;
     const workerId = typeof raw?.worker_id === "string" ? raw.worker_id : null;
@@ -185,7 +246,61 @@ export class PredictionDeskStore {
       last_seen_at: lastSeenAt,
       worker_id: workerId,
       stale_after_ms: RUNNER_STALE_AFTER_MS,
+      requeued_stale_count:
+        typeof raw?.requeued_stale_count === "number"
+          ? raw.requeued_stale_count
+          : 0,
+      last_requeued_at:
+        typeof raw?.last_requeued_at === "string" ? raw.last_requeued_at : null,
     };
+  }
+
+  /**
+   * ランナーの強制終了やPC再起動で running のまま滞留したジョブを queued に戻して自動復旧する。
+   */
+  async requeueStaleRunningJobs(
+    now = new Date().toISOString(),
+    staleAfterMs = STALE_RUNNING_JOB_MS,
+  ): Promise<{ requeued_count: number; job_ids: string[] }> {
+    const jobs = await this.loadJobs();
+    const nowMs = Date.parse(now);
+    const jobIds: string[] = [];
+    for (const job of jobs) {
+      if (job.status !== "running") continue;
+      const refIso = job.updated_at || job.started_at || job.created_at;
+      const refMs = Date.parse(refIso);
+      if (!Number.isFinite(refMs) || nowMs - refMs >= staleAfterMs) {
+        job.status = "queued";
+        job.updated_at = now;
+        job.started_at = null;
+        job.worker_id = null;
+        job.error = `STALE_RUNNING_REQUEUED(${refIso})`;
+        jobIds.push(job.job_id);
+      }
+    }
+    if (jobIds.length > 0) {
+      await this.saveJobs(jobs);
+    }
+    return { requeued_count: jobIds.length, job_ids: jobIds };
+  }
+
+  async requeueJob(
+    jobId: string,
+    now = new Date().toISOString(),
+  ): Promise<PredictionDeskJob> {
+    const jobs = await this.loadJobs();
+    const job = jobs.find((j) => j.job_id === jobId);
+    if (!job) throw new DomainError("予想AIジョブが見つかりません", 404);
+    if (job.status === "completed") {
+      throw new DomainError("完了済みジョブは再投入できません", 409);
+    }
+    job.status = "queued";
+    job.updated_at = now;
+    job.started_at = null;
+    job.worker_id = null;
+    job.error = null;
+    await this.saveJobs(jobs);
+    return job;
   }
 
   async status(now = new Date().toISOString()): Promise<Row> {
@@ -234,6 +349,20 @@ export class PredictionDeskStore {
     const activeJob =
       raceJobs.find((j) => j.status === "queued" || j.status === "running") ?? null;
     const latestJob = raceJobs[0] ?? null;
+    const comparison: PredictionDeskComparisonSummary = buildPredictionComparison(raceJobs);
+    const batchMap = new Map<string, PredictionDeskJob[]>();
+    for (const j of raceJobs) {
+      if (!j.batch_id) continue;
+      const list = batchMap.get(j.batch_id) ?? [];
+      list.push(j);
+      batchMap.set(j.batch_id, list);
+    }
+    const batches = [...batchMap.entries()].map(([batch_id, batchJobs]) => ({
+      batch_id,
+      created_at: batchJobs[batchJobs.length - 1]?.created_at ?? now,
+      jobs: batchJobs,
+      comparison: buildPredictionComparison(batchJobs),
+    }));
     return {
       race_key: raceKey,
       messages: session.messages,
@@ -241,9 +370,464 @@ export class PredictionDeskStore {
       active_job: activeJob,
       latest_job: latestJob,
       jobs: raceJobs.slice(0, 20),
+      comparison,
+      batches: batches.slice(0, 10),
       runner,
       real_money: false,
       auto_weight_update: false,
+    };
+  }
+
+  /**
+   * 既存DB/Repository から出走表・オッズ・指数/近走・馬場・当日傾向を一括取得してデータ表化する。
+   * 推測で値は絶対に埋めず、欠損項目は null + 出典/取得時刻/未確認サマリーに明示する。
+   */
+  async fetchRaceData(
+    input: Record<string, unknown>,
+    options: { repo?: Repository; now?: string } = {},
+  ): Promise<PredictionDeskFetchResult> {
+    const repo = options.repo;
+    if (!repo) {
+      throw new DomainError("レースデータ取得用リポジトリが利用できません", 500);
+    }
+    const now = options.now ?? new Date().toISOString();
+    const requestedRaceId = asText(input.race_id);
+    const requestedSnapshotId = asText(input.snapshot_id);
+    const requestedDate = asText(input.date_jst);
+    const requestedTrack = asText(input.track);
+    const requestedRaceNo = asFiniteNumber(input.race_no ?? input.race_number);
+
+    const [
+      races,
+      tracks,
+      courses,
+      allEntries,
+      horsesList,
+      jockeysList,
+      allOdds,
+      allPerformances,
+      allResults,
+    ] = await Promise.all([
+      repo.list("races"),
+      repo.list("tracks"),
+      repo.list("course_layouts"),
+      repo.list("race_entries"),
+      repo.list("horses"),
+      repo.list("jockeys"),
+      repo.list("odds_snapshots").catch(() => [] as Row[]),
+      repo.list("performances").catch(() => [] as Row[]),
+      repo.list("race_results").catch(() => [] as Row[]),
+    ]);
+
+    const trackById = new Map<string, Row>();
+    for (const t of tracks) {
+      const id = asText(t.track_id);
+      if (id) trackById.set(id, t);
+    }
+    const courseById = new Map<string, Row>();
+    for (const c of courses) {
+      const id = asText(c.course_id);
+      if (id) courseById.set(id, c);
+    }
+    const horseById = new Map<string, Row>();
+    for (const h of horsesList) {
+      const id = asText(h.horse_id);
+      if (id) horseById.set(id, h);
+    }
+    const jockeyById = new Map<string, Row>();
+    for (const j of jockeysList) {
+      const id = asText(j.jockey_id);
+      if (id) jockeyById.set(id, j);
+    }
+
+    let race: Row | undefined;
+    if (requestedRaceId) {
+      race = races.find((r) => asText(r.race_id) === requestedRaceId);
+    }
+    if (!race && requestedDate && requestedTrack && requestedRaceNo !== null) {
+      race = races.find((r) => {
+        if (asText(r.race_date_jst) !== requestedDate) return false;
+        const rNo = asFiniteNumber(r.race_no ?? r.race_number);
+        if (rNo !== requestedRaceNo) return false;
+        const course = courseById.get(asText(r.course_id) ?? "");
+        const track = trackById.get(asText(course?.track_id) ?? "");
+        const tName = asText(track?.name ?? track?.track_name ?? r.track);
+        return tName === requestedTrack;
+      });
+    }
+    if (!race) {
+      throw new DomainError("対象レースがローカルDBに見つかりません", 404);
+    }
+
+    const raceId = asText(race.race_id) ?? "";
+    const course = courseById.get(asText(race.course_id) ?? "");
+    const track = trackById.get(asText(course?.track_id) ?? "");
+    const trackName =
+      asText(track?.name ?? track?.track_name ?? race.track) ??
+      requestedTrack ??
+      "未確認競馬場";
+    const raceDateJst =
+      asText(race.race_date_jst ?? race.date_jst) ??
+      requestedDate ??
+      now.slice(0, 10);
+    const raceNoRaw = asFiniteNumber(race.race_no ?? race.race_number) ?? requestedRaceNo ?? 1;
+    const raceNo =
+      Number.isInteger(raceNoRaw) && raceNoRaw >= 1 && raceNoRaw <= 12 ? raceNoRaw : 1;
+    const raceName = asText(race.race_name) ?? `${trackName}${raceNo}R`;
+    const rawStart = asText(race.scheduled_start_at ?? race.scheduled_start_at_jst);
+    const scheduledStartAtJst =
+      rawStart && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(rawStart)
+        ? rawStart
+        : `${raceDateJst}T16:00:00+09:00`;
+
+    // 1. 出走表
+    const entries = allEntries
+      .filter((e) => asText(e.race_id) === raceId)
+      .sort((a, b) => Number(a.horse_number ?? 0) - Number(b.horse_number ?? 0));
+
+    // 2. オッズ（最後参照用）
+    const raceOdds = allOdds
+      .filter((o) => asText(o.race_id) === raceId)
+      .sort((a, b) => {
+        const ta = Date.parse(asText(a.retrieved_at ?? a.captured_at ?? a.recorded_at) ?? "") || 0;
+        const tb = Date.parse(asText(b.retrieved_at ?? b.captured_at ?? b.recorded_at) ?? "") || 0;
+        return tb - ta;
+      });
+    const latestOddsByHorse = new Map<
+      number,
+      { odds: number; source: string | null; retrieved_at: string | null }
+    >();
+    let oddsSource: string | null = null;
+    let oddsRetrievedAt: string | null = null;
+    for (const o of raceOdds) {
+      const hNum = asFiniteNumber(o.horse_number);
+      const oddsVal = asFiniteNumber(o.win_odds ?? o.odds);
+      const ticketType = asText(o.ticket_type ?? o.bet_type);
+      if (ticketType && !["win", "単勝"].includes(ticketType)) continue;
+      if (hNum === null || oddsVal === null || latestOddsByHorse.has(hNum)) continue;
+      const src = asText(o.source ?? o.source_name);
+      const retAt = asText(o.retrieved_at ?? o.captured_at ?? o.recorded_at);
+      latestOddsByHorse.set(hNum, { odds: oddsVal, source: src, retrieved_at: retAt });
+      if (!oddsSource && src) oddsSource = src;
+      if (!oddsRetrievedAt && retAt) oddsRetrievedAt = retAt;
+    }
+
+    // 3. 指数・評価（input_snapshots / evaluation_runs 等の取得を安全に試行）
+    const evalScoreByHorse = new Map<number, { score: number | null; position: string | null; source: string | null }>();
+    let indexSource: string | null = null;
+    let indexRetrievedAt: string | null = null;
+    if (requestedSnapshotId) {
+      const snap = await repo.get("race_snapshots", requestedSnapshotId).catch(() => undefined);
+      if (snap) {
+        indexRetrievedAt = asText(snap.created_at ?? snap.as_of ?? snap.retrieved_at);
+        const contents = safeParseJsonObj(snap.contents_json ?? snap.payload_json);
+        const evalRows = Array.isArray(contents.evaluations) ? (contents.evaluations as Row[]) : [];
+        for (const ev of evalRows) {
+          const hNum = asFiniteNumber(ev.horse_number);
+          if (hNum === null) continue;
+          const score = asFiniteNumber(ev.total_score ?? ev.score ?? ev.index_score);
+          const pos = asText(ev.expected_position ?? ev.running_style);
+          evalScoreByHorse.set(hNum, {
+            score,
+            position: pos,
+            source: asText(ev.source) ?? "race_snapshot",
+          });
+          if (!indexSource) indexSource = asText(ev.source) ?? "race_snapshot";
+        }
+      }
+    }
+
+    // 4. 同日同場の確定レースから簡易当日傾向を集計（発走前かつ公式確定済みのみ）
+    const raceStartMs = Date.parse(scheduledStartAtJst);
+    const sameTrackId = asText(course?.track_id);
+    const earlierRaces = races.filter((r) => {
+      if (asText(r.race_id) === raceId) return false;
+      if (asText(r.race_date_jst) !== raceDateJst) return false;
+      const rCourse = courseById.get(asText(r.course_id) ?? "");
+      if (sameTrackId && asText(rCourse?.track_id) !== sameTrackId) return false;
+      const rStart = Date.parse(asText(r.scheduled_start_at) ?? "");
+      return Number.isFinite(rStart) && Number.isFinite(raceStartMs) && rStart < raceStartMs;
+    });
+    let innerTop3 = 0;
+    let totalTop3 = 0;
+    let settledEarlier = 0;
+    let latestTrendAt: string | null = null;
+    for (const er of earlierRaces) {
+      const erId = asText(er.race_id);
+      const latestResult = allResults
+        .filter((res) => asText(res.race_id) === erId && asText(res.official_status) === "official")
+        .sort((a, b) => Number(b.revision ?? 0) - Number(a.revision ?? 0))[0];
+      if (!latestResult) continue;
+      const erEntries = allEntries.filter((e) => asText(e.race_id) === erId);
+      const draws = erEntries.map((e) => asFiniteNumber(e.draw_number)).filter((d): d is number => d !== null && d > 0);
+      if (draws.length === 0) continue;
+      const half = Math.max(...draws) / 2;
+      const finishOrder = Array.isArray(latestResult.finish_order_json)
+        ? (latestResult.finish_order_json as unknown[]).flat().slice(0, 3)
+        : [];
+      if (finishOrder.length === 0) continue;
+      settledEarlier += 1;
+      const pubAt = asText(latestResult.published_at ?? latestResult.created_at);
+      if (pubAt && (!latestTrendAt || Date.parse(pubAt) > Date.parse(latestTrendAt))) {
+        latestTrendAt = pubAt;
+      }
+      for (const hNumRaw of finishOrder) {
+        const hNum = Number(hNumRaw);
+        const ent = erEntries.find((e) => Number(e.horse_number) === hNum);
+        const d = asFiniteNumber(ent?.draw_number);
+        if (d === null || d <= 0) continue;
+        totalTop3 += 1;
+        if (d <= half) innerTop3 += 1;
+      }
+    }
+    const trends =
+      asText(race.trends ?? race.track_bias) ??
+      (settledEarlier > 0 && totalTop3 > 0
+        ? `同日同場確定${settledEarlier}R集計: 内枠好走率 ${innerTop3}/${totalTop3}（${Math.round((innerTop3 / totalTop3) * 100)}%）`
+        : null);
+    const trendsSource = asText(race.trends ?? race.track_bias)
+      ? asText(race.source ?? race.source_name)
+      : settledEarlier > 0
+        ? "local_db_same_day_results"
+        : null;
+
+    const raceSource = asText(race.source ?? race.source_name);
+    const raceSourceUrl = asText(race.source_url);
+    const raceRetrievedAt = asText(race.retrieved_at ?? race.captured_at ?? race.updated_at);
+    const going = asText(race.going ?? race.track_condition);
+    const weather = asText(race.weather);
+
+    const horses: PredictionDeskHorseInput[] = entries.map((e, idx) => {
+      const horseNumber = Number(e.horse_number ?? idx + 1);
+      const horseId = asText(e.horse_id);
+      const horseMaster = horseId ? horseById.get(horseId) : undefined;
+      const jockeyId = asText(e.jockey_id);
+      const jockeyMaster = jockeyId ? jockeyById.get(jockeyId) : undefined;
+
+      const horseName =
+        asText(e.horse_name ?? horseMaster?.horse_name) ?? `馬${horseNumber}`;
+      const jockey =
+        asText(e.jockey_name ?? jockeyMaster?.jockey_name) ?? null;
+      const drawNumber = asFiniteNumber(e.draw_number ?? e.gate_number ?? e.post_position);
+      const weightKg = asFiniteNumber(e.weight_kg ?? e.carried_weight_kg);
+
+      // 近走（performances から直近3走を取得）
+      const horseRuns = horseId
+        ? allPerformances
+            .filter((p) => asText(p.horse_id) === horseId)
+            .sort((a, b) => {
+              const ta = Date.parse(asText(a.run_date_jst ?? a.race_date_jst) ?? "") || 0;
+              const tb = Date.parse(asText(b.run_date_jst ?? b.race_date_jst) ?? "") || 0;
+              return tb - ta;
+            })
+            .slice(0, 3)
+        : [];
+      const recentRuns =
+        asText(e.recent_runs) ??
+        (horseRuns.length > 0
+          ? horseRuns
+              .map((r) => {
+                const finish = r.finish_position ?? r.rank ?? "?";
+                const dist = r.distance_m ? `${r.distance_m}m` : "";
+                const rTrack = asText(r.track_name ?? r.track) ?? "";
+                return `${rTrack}${dist} ${finish}着`.trim();
+              })
+              .join(" / ")
+          : null);
+
+      const evInfo = evalScoreByHorse.get(horseNumber);
+      const indexScore =
+        asFiniteNumber(e.index_score ?? e.index) ?? evInfo?.score ?? null;
+      const runningStyle =
+        asText(e.running_style) ?? evInfo?.position ?? null;
+      const aptitude = asText(e.aptitude);
+      const experienceNote = asText(e.experience_note);
+      const distanceRecord = asText(e.distance_record);
+
+      const oddsInfo = latestOddsByHorse.get(horseNumber);
+      const odds = asFiniteNumber(e.odds ?? e.win_odds) ?? oddsInfo?.odds ?? null;
+
+      const unconfirmedFields: string[] = [];
+      if (odds === null) unconfirmedFields.push("odds");
+      if (indexScore === null) unconfirmedFields.push("index_score");
+      if (!recentRuns) unconfirmedFields.push("recent_runs");
+      if (!aptitude) unconfirmedFields.push("aptitude");
+      if (!runningStyle) unconfirmedFields.push("running_style");
+
+      return {
+        horse_number: horseNumber,
+        horse_name: horseName,
+        jockey,
+        draw_number: drawNumber,
+        weight_kg: weightKg,
+        odds,
+        index_score: indexScore,
+        recent_runs: recentRuns,
+        aptitude,
+        running_style: runningStyle,
+        experience_note: experienceNote,
+        distance_record: distanceRecord,
+        source: asText(e.source) ?? oddsInfo?.source ?? raceSource,
+        retrieved_at: oddsInfo?.retrieved_at ?? asText(e.retrieved_at) ?? raceRetrievedAt,
+        unconfirmed_fields: unconfirmedFields,
+      };
+    });
+
+    const raceInput = normalizeRaceInput({
+      date_jst: raceDateJst,
+      track: trackName,
+      race_no: raceNo,
+      race_name: raceName,
+      scheduled_start_at_jst: scheduledStartAtJst,
+      surface: asText(course?.surface ?? race.surface),
+      distance_m: asFiniteNumber(course?.distance_m ?? race.distance_m),
+      race_class: asText(race.race_class ?? race.grade),
+      is_final_race:
+        race.is_final_race === true || /ファイナル|最終/.test(raceName),
+      going,
+      weather,
+      trends,
+      pace_note: asText(race.pace_note),
+      source: raceSource ?? oddsSource ?? trendsSource,
+      source_url: raceSourceUrl,
+      retrieved_at: raceRetrievedAt ?? oddsRetrievedAt ?? latestTrendAt,
+      unconfirmed_notes: [],
+      horses,
+    });
+
+    const checklist = evaluatePredictionChecklist(raceInput);
+    const total = raceInput.horses.length;
+    const oddsCount = raceInput.horses.filter((h) => h.odds !== null).length;
+    const indexCount = raceInput.horses.filter((h) => h.index_score !== null).length;
+    const recentCount = raceInput.horses.filter((h) => h.recent_runs !== null).length;
+
+    const sources: PredictionDeskSourceSummary[] = [
+      {
+        key: "entries",
+        label: "出走表",
+        status: total > 0 ? "ok" : "missing",
+        source: raceSource,
+        retrieved_at: raceRetrievedAt,
+        detail: `${total}頭取得`,
+      },
+      {
+        key: "odds",
+        label: "オッズ（最後参照）",
+        status:
+          total > 0 && oddsCount === total
+            ? "ok"
+            : oddsCount > 0
+              ? "partial"
+              : "missing",
+        source: oddsSource,
+        retrieved_at: oddsRetrievedAt,
+        detail: `${oddsCount}/${total}頭取得`,
+      },
+      {
+        key: "index",
+        label: "指数・近走",
+        status:
+          total > 0 && indexCount === total && recentCount === total
+            ? "ok"
+            : indexCount > 0 || recentCount > 0
+              ? "partial"
+              : "missing",
+        source: indexSource ?? (recentCount > 0 ? "local_db_performances" : null),
+        retrieved_at: indexRetrievedAt,
+        detail: `指数 ${indexCount}/${total}頭・近走 ${recentCount}/${total}頭`,
+      },
+      {
+        key: "going",
+        label: "馬場・天候",
+        status: going && weather ? "ok" : going || weather ? "partial" : "missing",
+        source: raceSource,
+        retrieved_at: raceRetrievedAt,
+        detail: `馬場: ${going ?? "未確認"} / 天候: ${weather ?? "未確認"}`,
+      },
+      {
+        key: "trends",
+        label: "当日傾向",
+        status: trends ? "ok" : "missing",
+        source: trendsSource,
+        retrieved_at: latestTrendAt ?? raceRetrievedAt,
+        detail: trends ? trends : "未確認（確定レース集計なし）",
+      },
+    ];
+
+    const unconfirmedSummary = sources
+      .filter((s) => s.status !== "ok")
+      .map((s) => `${s.label}: ${s.detail}`);
+
+    return {
+      race_input: raceInput,
+      checklist,
+      fetched_at: now,
+      sources,
+      unconfirmed_summary: unconfirmedSummary,
+      race_id: raceId || null,
+      snapshot_id: requestedSnapshotId,
+      real_money: false,
+      auto_weight_update: false,
+    };
+  }
+
+  /**
+   * 同一レースを複数モデルで同時投入し、比較用バッチとしてキューに積む。
+   */
+  async createBatchJobs(
+    input: Record<string, unknown>,
+    now = new Date().toISOString(),
+  ): Promise<{
+    batch_id: string;
+    race_key: string;
+    models: string[];
+    jobs: PredictionDeskJob[];
+  }> {
+    const raceInput = normalizeRaceInput(input.race_input ?? input.race ?? input);
+    const rawModels = Array.isArray(input.models) ? input.models : [];
+    const models = Array.from(
+      new Set(
+        rawModels
+          .filter((m): m is string => typeof m === "string")
+          .map((m) => m.trim())
+          .filter((m) => m.length > 0),
+      ),
+    );
+    const selectedModels =
+      models.length > 0 ? models.slice(0, 5) : [...DEFAULT_PREDICTION_DESK_MODELS];
+    if (selectedModels.length === 0) {
+      throw new DomainError("実行するモデルを1件以上指定してください", 400);
+    }
+
+    const batchId = generateBatchId(now, raceInput);
+    const producerBase =
+      typeof input.producer === "string" && input.producer.trim()
+        ? input.producer.trim()
+        : "prediction-desk";
+    const registerManual = input.register_manual_record === true;
+
+    const createdJobs: PredictionDeskJob[] = [];
+    for (const model of selectedModels) {
+      const job = await this.createJob(
+        {
+          race_input: raceInput,
+          model,
+          batch_id: batchId,
+          producer: producerBase,
+          register_manual_record: registerManual,
+          rules_markdown: input.rules_markdown,
+          system_prompt_markdown: input.system_prompt_markdown,
+        },
+        now,
+      );
+      createdJobs.push(job);
+    }
+
+    return {
+      batch_id: batchId,
+      race_key: predictionDeskRaceKey(raceInput),
+      models: selectedModels,
+      jobs: createdJobs,
     };
   }
 
@@ -310,6 +894,10 @@ export class PredictionDeskStore {
           ? input.job_id.trim()
           : generateJobId(now, raceInput),
       kind,
+      batch_id:
+        typeof input.batch_id === "string" && input.batch_id.trim()
+          ? input.batch_id.trim()
+          : null,
       race_key: raceKey,
       status: "queued",
       created_at: now,
@@ -510,8 +1098,10 @@ export class PredictionDeskStore {
   async claimNext(
     workerId = "local-worker",
     now = new Date().toISOString(),
+    staleAfterMs = STALE_RUNNING_JOB_MS,
   ): Promise<PredictionDeskJob | null> {
-    await this.recordHeartbeat(workerId, now);
+    const recovered = await this.requeueStaleRunningJobs(now, staleAfterMs);
+    await this.recordHeartbeat(workerId, now, recovered.requeued_count);
     const jobs = await this.loadJobs();
     const target = [...jobs].reverse().find((j) => j.status === "queued");
     if (!target) return null;
@@ -783,7 +1373,27 @@ export class PredictionDeskStore {
         typeof input.worker_id === "string" && input.worker_id.trim()
           ? input.worker_id.trim()
           : "local-worker";
-      return jsonResponse({ runner: await this.recordHeartbeat(workerId, now) });
+      const recovered = await this.requeueStaleRunningJobs(now);
+      return jsonResponse({
+        runner: await this.recordHeartbeat(workerId, now, recovered.requeued_count),
+        requeued_stale_count: recovered.requeued_count,
+        requeued_job_ids: recovered.job_ids,
+      });
+    }
+
+    if (pathname === "/api/prediction-desk/fetch-race-data" && method === "POST") {
+      const input = await readJsonBody(request);
+      const fetched = await this.fetchRaceData(input, {
+        repo: context.repo,
+        now,
+      });
+      return jsonResponse(fetched);
+    }
+
+    if (pathname === "/api/prediction-desk/batch" && method === "POST") {
+      const input = await readJsonBody(request);
+      const batch = await this.createBatchJobs(input, now);
+      return jsonResponse(batch, 201);
     }
 
     if (pathname === "/api/prediction-desk/preview" && method === "POST") {
@@ -840,6 +1450,14 @@ export class PredictionDeskStore {
         input,
         now,
       );
+      return jsonResponse(job);
+    }
+
+    const requeueMatch = pathname.match(
+      /^\/api\/prediction-desk\/jobs\/([^/]+)\/requeue$/,
+    );
+    if (requeueMatch && method === "POST") {
+      const job = await this.requeueJob(decodeURIComponent(requeueMatch[1]), now);
       return jsonResponse(job);
     }
 

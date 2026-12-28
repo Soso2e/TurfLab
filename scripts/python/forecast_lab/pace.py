@@ -79,7 +79,7 @@ def corner_rel(entry: dict[str, Any], field: int, which: str) -> float | None:
     if not cs or field < 2:
         return None
     pos = cs[0] if which == "first" else cs[-1]
-    return (pos - 1) / (field - 1)
+    return min(1.0, (pos - 1) / (field - 1))
 
 
 def classify(z: float) -> str:

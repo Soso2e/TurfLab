@@ -317,7 +317,9 @@ export async function detail(repo: Repository, raceId: string): Promise<Row> {
         jockey: await get(repo, "jockeys", str(e, "jockey_id")),
         past3: (await repo.list("performances"))
           .filter((p) => p.horse_id === e.horse_id)
-          .sort((a, b) => instant(b.valid_as_of) - instant(a.valid_as_of))
+          .sort((a, b) =>
+            String(b.run_date_jst ?? "").localeCompare(String(a.run_date_jst ?? "")) ||
+            instant(b.valid_as_of) - instant(a.valid_as_of))
           .slice(0, 3),
       })),
     ),
