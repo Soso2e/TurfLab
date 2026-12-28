@@ -264,6 +264,14 @@ CREATE TABLE track_observations (
   CHECK(json_extract(data_json, '$.observation_id') = observation_id)
 );
 
+CREATE TABLE horse_notes (
+  note_id TEXT PRIMARY KEY NOT NULL,
+  data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+  horse_id TEXT GENERATED ALWAYS AS (json_extract(data_json, '$.horse_id')) STORED,
+  CHECK(json_extract(data_json, '$.note_id') = note_id),
+  FOREIGN KEY (horse_id) REFERENCES horses(horse_id) DEFERRABLE INITIALLY DEFERRED
+);
+
 CREATE UNIQUE INDEX entry_number ON race_entries(race_id, json_extract(data_json, '$.horse_number'));
 CREATE UNIQUE INDEX race_external ON races(json_extract(data_json, '$.source'), json_extract(data_json, '$.external_id'));
 CREATE UNIQUE INDEX adoption_race ON prediction_adoptions(race_id);

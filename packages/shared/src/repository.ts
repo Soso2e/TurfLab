@@ -99,6 +99,7 @@ const coreTables: Table[] = [
   "race_pipeline_runs",
   "reference_plans",
   "reference_adoptions",
+  "horse_notes",
 ];
 export async function backup(repo: Repository): Promise<Backup> {
   const content = Object.fromEntries(
@@ -126,7 +127,8 @@ export async function verifyBackup(b: Backup): Promise<void> {
     "バックアップのハッシュ不一致",
   );
   for (const t of tables) {
-    // v0.2 backups taken before Issue #30 have no Core tables. Authenticate
+    // v0.2 backups taken before Issue #30 have no Core tables, and those before the horse
+    // book have no horse_notes. Authenticate
     // their original hash first, then restore these added tables as empty.
     if (
       coreTables.includes(t) &&
