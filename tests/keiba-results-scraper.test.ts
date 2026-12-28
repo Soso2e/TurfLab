@@ -242,7 +242,7 @@ describe("NAR全レース結果スクレイパー", () => {
       ${horse('<td rowspan="5" class="courseNum course_06">6</td>', 6, "馬A", "57.0 3-1-0-5", nar)}
       ${horse('<td rowspan="10" class="courseNum course_07">7</td>', 7, "馬B", "▲53.0 0-0-0-1", nar)}
       ${horse("", 8, "馬C", "◇ 55.0 1-0-0-0", "26.07.05 良 16頭<br>Ｊ中京 芝左1600 3番")}
-      ${horse('<td rowspan="5" class="courseNum course_08">8</td>', 9, "馬D", "56.5", nar)}
+      ${horse('<td rowspan="5" class="courseNum course_08">8</td>', 9, "馬D", "56.5", "26.11.20 良 12頭<br>大井ナ 右1200 5番")}
     </table>`);
     expect(deba.horses.map((h) => [h.draw_number, h.horse_number, h.horse_name, h.weight_kg])).toEqual([
       [6, 6, "馬A", 57], [7, 7, "馬B", 53], [7, 8, "馬C", 55], [8, 9, "馬D", 56.5],
@@ -254,5 +254,6 @@ describe("NAR全レース結果スクレイパー", () => {
       track: "笠松", surface: "ダート", distanceM: 1580, fieldSize: 10, finish: 1, corners: [8, 8, 6, 4], last3f: 39.8,
     });
     expect(deba.horses[2].prior_runs[0]).toMatchObject({ track: "中京", surface: "芝", distanceM: 1600, fieldSize: 16 });
+    expect(deba.horses[3].prior_runs[0]).toMatchObject({ track: "大井", surface: "ダート", distanceM: 1200 });
   });
 });

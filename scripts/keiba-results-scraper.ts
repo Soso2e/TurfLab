@@ -371,9 +371,9 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
       const finish = finishMatch ? Number(finishMatch[1]) : null;
       const fieldMatch = cellText.match(/(\d+)頭/);
       const fieldSize = fieldMatch ? Number(fieldMatch[1]) : null;
-      // 地方は「笠松 右1580」、JRAは「Ｊ中京 芝左1600」の形
+      // 地方は「笠松 右1580」、JRAは「Ｊ中京 芝左1600」、ナイターは「大井ナ 右1200」の形
       const courseMatch = cellText.match(/(?:\d+頭)?\s*(\S+)\s+(芝|ダ(?:ート)?)?\s*[右左直](?:外|内)?\s*(\d{3,4})/);
-      const runTrack = courseMatch?.[1].replace(/^.*頭/, "").replace(/^[ＪJ]/, "") ?? "";
+      const runTrack = courseMatch?.[1].replace(/^.*頭/, "").replace(/^[ＪJ]/, "").replace(/ナ$/, "") ?? "";
       const runSurface = courseMatch?.[2] === "芝" ? "芝" : "ダート";
       const runDist = courseMatch ? Number(courseMatch[3]) : null;
 
