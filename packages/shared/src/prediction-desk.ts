@@ -11,7 +11,7 @@ export const MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES = 30;
 
 /** 予想AI専用窓口のデフォルトモデル優先順（ローカルAntigravity）。 */
 export const DEFAULT_PREDICTION_DESK_MODELS = [
-  "gemini-4-helium-medium",
+  "gemini-helium-medium",
   "gemini-4-hydrogen-medium",
 ] as const;
 
@@ -27,7 +27,13 @@ export const PREDICTION_BET_PATTERNS = [
 
 export type PredictionBetPattern = (typeof PREDICTION_BET_PATTERNS)[number];
 
-export type PredictionBetTicketType = "trio" | "trifecta";
+export type PredictionBetTicketType = "quinella" | "trio" | "trifecta";
+
+export const PREDICTION_TICKET_LABELS: Record<PredictionBetTicketType, string> = {
+  quinella: "馬連",
+  trio: "三連複",
+  trifecta: "三連単",
+};
 
 export type PredictionBetBucket = "solid" | "longshot" | "trifecta_bonus";
 
@@ -637,16 +643,17 @@ function parseBets(
   return value.map((item, idx) => {
     const b = asObj(item, `bets[${idx}]`);
     const ticketTypeRaw = asOptionalText(b.ticket_type);
-    if (ticketTypeRaw !== "trio" && ticketTypeRaw !== "trifecta") {
+    if (ticketTypeRaw !== "quinella" && ticketTypeRaw !== "trio" && ticketTypeRaw !== "trifecta") {
       throw new Error(
-        `bets[${idx}].ticket_typeはtrioまたはtrifectaが必要です（現在: ${ticketTypeRaw ?? "未指定"}）`,
+        `bets[${idx}].ticket_typeはquinella・trio・trifectaのいずれかが必要です（現在: ${ticketTypeRaw ?? "未指定"}）`,
       );
     }
     const selections = Array.isArray(b.selections)
       ? b.selections.map((n) => Number(n))
       : [];
-    if (selections.length !== 3 || new Set(selections).size !== 3) {
-      throw new Error(`bets[${idx}].selectionsは重複のない3頭が必要です`);
+    const size = ticketTypeRaw === "quinella" ? 2 : 3;
+    if (selections.length !== size || new Set(selections).size !== size) {
+      throw new Error(`bets[${idx}].selectionsは重複のない${size}頭が必要です`);
     }
     for (const num of selections) {
       if (!Number.isInteger(num) || !horseMap.has(num)) {
@@ -669,7 +676,7 @@ function parseBets(
     const reason = asOptionalText(b.reason) ?? "ルール集準拠の仮想買い目";
     return {
       ticket_type: ticketTypeRaw,
-      selections: ticketTypeRaw === "trio" ? [...selections].sort((a, b) => a - b) : selections,
+      selections: ticketTypeRaw === "trifecta" ? selections : [...selections].sort((a, b) => a - b),
       suggested_amount_yen: amountRaw,
       bucket,
       reason,
@@ -1194,7 +1201,7 @@ export function summarizePredictionOutput(
   const partnerText = output.partners.map((p) => `${p.horse_number}番${p.horse_name}`).join("・") || "なし";
   const longshotText = output.longshots.map((l) => `${l.horse_number}番${l.horse_name}`).join("・") || "なし";
   const betLines = output.bets.map(
-    (b) => `${b.ticket_type === "trifecta" ? "三連単" : "三連複"} ${b.selections.join("-")} (${b.suggested_amount_yen}円)`,
+    (b) => `${PREDICTION_TICKET_LABELS[b.ticket_type]} ${b.selections.join("-")} (${b.suggested_amount_yen}円)`,
   );
   return [
     `${prefix} パターン: ${output.bet_pattern}`,
@@ -1202,4 +1209,247 @@ export function summarizePredictionOutput(
     `買い目: ${betLines.length > 0 ? betLines.join(", ") : "なし"}`,
     output.rationale,
   ].join("\n");
+}
+
+export type PredictionDeskSourceStatus = "ok" | "partial" | "missing";
+
+export interface PredictionDeskSourceSummary {
+  key: "entries" | "odds" | "index" | "going" | "trends";
+  label: string;
+  status: PredictionDeskSourceStatus;
+  source: string | null;
+  retrieved_at: string | null;
+  detail: string;
+}
+
+export interface PredictionDeskFetchResult {
+  race_input: PredictionDeskRaceInput;
+  checklist: PredictionChecklistResult;
+  fetched_at: string;
+  sources: PredictionDeskSourceSummary[];
+  unconfirmed_summary: string[];
+  race_id: string | null;
+  snapshot_id: string | null;
+  real_money: false;
+  auto_weight_update: false;
+}
+
+export interface PredictionDeskComparisonJobInput {
+  job_id: string;
+  kind?: PredictionDeskJobKind;
+  batch_id?: string | null;
+  requested_model: string | null;
+  selected_model: string | null;
+  status: "queued" | "running" | "completed" | "failed";
+  revision_version?: number | null;
+  output?: PredictionDeskOutput | null;
+  error?: string | null;
+  completed_at?: string | null;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface PredictionDeskComparisonItem {
+  job_id: string;
+  batch_id: string | null;
+  model_label: string;
+  requested_model: string | null;
+  selected_model: string | null;
+  status: "queued" | "running" | "completed" | "failed";
+  revision_version: number | null;
+  bet_pattern: PredictionBetPattern | null;
+  axis: PredictionPick[];
+  partners: PredictionPick[];
+  longshots: PredictionPick[];
+  bets: PredictionDeskBet[];
+  total_amount_yen: number;
+  is_provisional: boolean | null;
+  rationale: string | null;
+  error: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface PredictionDeskHorseConsensus {
+  horse_number: number;
+  horse_name: string;
+  axis_models: string[];
+  partner_models: string[];
+  longshot_models: string[];
+  total_models: number;
+  agreement: "unanimous_axis" | "majority_axis" | "split" | "support";
+}
+
+export interface PredictionDeskComparisonSummary {
+  items: PredictionDeskComparisonItem[];
+  completed_count: number;
+  active_count: number;
+  failed_count: number;
+  unanimous_axis: number[];
+  split_horses: number[];
+  common_bet_keys: string[];
+  horse_consensus: PredictionDeskHorseConsensus[];
+}
+
+/**
+ * 同一レースのモデル別最新ジョブを比較サマリーにまとめる。
+ * 推測や重み変更は行わず、出力された軸・相手・ワンチャン・買い目の一致/不一致だけを可視化する。
+ */
+export function buildPredictionComparison(
+  jobs: PredictionDeskComparisonJobInput[],
+): PredictionDeskComparisonSummary {
+  const predictJobs = jobs.filter((j) => (j.kind ?? "predict") === "predict");
+  const sorted = [...predictJobs].sort((a, b) =>
+    Date.parse(b.created_at) - Date.parse(a.created_at),
+  );
+
+  // モデルラベルごとに最新のジョブを採用する
+  const byModel = new Map<string, PredictionDeskComparisonJobInput>();
+  for (const job of sorted) {
+    const label = (job.selected_model || job.requested_model || "default").trim();
+    if (!byModel.has(label)) {
+      byModel.set(label, job);
+    }
+  }
+
+  const items: PredictionDeskComparisonItem[] = [...byModel.entries()].map(
+    ([modelLabel, job]) => {
+      const out = job.output ?? null;
+      const bets = out?.bets ?? [];
+      const totalAmountYen = bets.reduce(
+        (sum, b) => sum + (Number.isFinite(b.suggested_amount_yen) ? b.suggested_amount_yen : 0),
+        0,
+      );
+      return {
+        job_id: job.job_id,
+        batch_id: job.batch_id ?? null,
+        model_label: modelLabel,
+        requested_model: job.requested_model,
+        selected_model: job.selected_model,
+        status: job.status,
+        revision_version: job.revision_version ?? null,
+        bet_pattern: out?.bet_pattern ?? null,
+        axis: out?.axis ?? [],
+        partners: out?.partners ?? [],
+        longshots: out?.longshots ?? [],
+        bets,
+        total_amount_yen: totalAmountYen,
+        is_provisional: out ? out.is_provisional : null,
+        rationale: out?.rationale ?? null,
+        error: job.error ?? null,
+        completed_at: job.completed_at ?? null,
+        updated_at: job.updated_at,
+      };
+    },
+  );
+
+  const completed = items.filter((item) => item.status === "completed");
+  const activeCount = items.filter(
+    (item) => item.status === "queued" || item.status === "running",
+  ).length;
+  const failedCount = items.filter((item) => item.status === "failed").length;
+
+  const horseMap = new Map<
+    number,
+    {
+      horse_number: number;
+      horse_name: string;
+      axis: Set<string>;
+      partner: Set<string>;
+      longshot: Set<string>;
+    }
+  >();
+
+  const ensureHorse = (horseNumber: number, horseName: string) => {
+    let entry = horseMap.get(horseNumber);
+    if (!entry) {
+      entry = {
+        horse_number: horseNumber,
+        horse_name: horseName,
+        axis: new Set<string>(),
+        partner: new Set<string>(),
+        longshot: new Set<string>(),
+      };
+      horseMap.set(horseNumber, entry);
+    }
+    return entry;
+  };
+
+  for (const item of completed) {
+    for (const p of item.axis) ensureHorse(p.horse_number, p.horse_name).axis.add(item.model_label);
+    for (const p of item.partners) ensureHorse(p.horse_number, p.horse_name).partner.add(item.model_label);
+    for (const p of item.longshots) ensureHorse(p.horse_number, p.horse_name).longshot.add(item.model_label);
+  }
+
+  const horseConsensus: PredictionDeskHorseConsensus[] = [...horseMap.values()]
+    .map((entry) => {
+      const axisModels = [...entry.axis];
+      const partnerModels = [...entry.partner];
+      const longshotModels = [...entry.longshot];
+      const total = completed.length;
+      const mentionedCount = new Set([...axisModels, ...partnerModels, ...longshotModels]).size;
+      let agreement: PredictionDeskHorseConsensus["agreement"] = "support";
+      if (total >= 2 && axisModels.length === total) {
+        agreement = "unanimous_axis";
+      } else if (total >= 2 && axisModels.length > total / 2) {
+        agreement = "majority_axis";
+      } else if (total >= 2 && mentionedCount < total) {
+        agreement = "split";
+      }
+      return {
+        horse_number: entry.horse_number,
+        horse_name: entry.horse_name,
+        axis_models: axisModels,
+        partner_models: partnerModels,
+        longshot_models: longshotModels,
+        total_models: total,
+        agreement,
+      };
+    })
+    .sort((a, b) => {
+      if (b.axis_models.length !== a.axis_models.length) {
+        return b.axis_models.length - a.axis_models.length;
+      }
+      const bAll = b.axis_models.length + b.partner_models.length + b.longshot_models.length;
+      const aAll = a.axis_models.length + a.partner_models.length + a.longshot_models.length;
+      if (bAll !== aAll) return bAll - aAll;
+      return a.horse_number - b.horse_number;
+    });
+
+  const unanimousAxis = horseConsensus
+    .filter((h) => h.agreement === "unanimous_axis")
+    .map((h) => h.horse_number);
+  const splitHorses = horseConsensus
+    .filter((h) => h.agreement === "split")
+    .map((h) => h.horse_number);
+
+  let commonBetKeys: string[] = [];
+  if (completed.length >= 2) {
+    const betSets = completed.map(
+      (item) =>
+        new Set(
+          item.bets.map((b) => {
+            const nums =
+              b.ticket_type === "trio"
+                ? [...b.selections].sort((x, y) => x - y)
+                : b.selections;
+            return `${b.ticket_type}:${nums.join("-")}`;
+          }),
+        ),
+    );
+    commonBetKeys = [...betSets[0]].filter((key) =>
+      betSets.every((s) => s.has(key)),
+    );
+  }
+
+  return {
+    items,
+    completed_count: completed.length,
+    active_count: activeCount,
+    failed_count: failedCount,
+    unanimous_axis: unanimousAxis,
+    split_horses: splitHorses,
+    common_bet_keys: commonBetKeys,
+    horse_consensus: horseConsensus,
+  };
 }

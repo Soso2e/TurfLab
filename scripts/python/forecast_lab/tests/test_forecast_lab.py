@@ -146,6 +146,51 @@ class Source(unittest.TestCase):
         self.assertTrue(all((r["date"], r["race_no"]) != (runs[0]["date"], runs[0]["race_no"]) for r in kept))
 
 
+class NarArchiveFormat(unittest.TestCase):
+    """The monthly NAR files: digit-only times, allowance marks, corners only in the race table."""
+    RACE = ["競馬場", "競走年月日", "レース番号", "芝ダート区分", "距離", "馬場", "コーナー名称1", "コーナー通過順1",
+            "コーナー名称2", "コーナー通過順2"]
+    HORSE = ["競馬場", "競走年月日", "レース番号", "枠番", "馬番", "馬名", "騎手名", "着順", "タイム", "上り3F", "負担重量"]
+
+    def load(self, races, horses):
+        import csv
+        from forecast_lab.source import load_runs
+        with tempfile.TemporaryDirectory() as d:
+            for name, rows in (("race.csv", [self.RACE, *races]), ("horse.csv", [self.HORSE, *horses])):
+                with open(Path(d) / name, "w", newline="", encoding="cp932") as f:
+                    csv.writer(f).writerows(rows)
+            return {r["horse_number"]: r for r in load_runs(Path(d))[0]}
+
+    def race(self, first, last="2,1,3"):
+        return ["高知", "2026/10/01", "1", "ダート", "1400", "良", "3コーナー", first, "4コーナー", last]
+
+    def horse(self, number, finish, time="1140", weight="55.0"):
+        return ["高知", "2026/10/01", "1", number, number, f"馬{number}", "騎手", finish, time, "39.5", weight]
+
+    def test_times_weights_and_corners_are_read(self):
+        runs = self.load([self.race("(1,*2)-3")],
+                         [self.horse(1, 1), self.horse(2, 2, "592", "▲52.0"), self.horse(3, 3, "1:15.2", "☆ 54.0")])
+        self.assertEqual([runs[n]["finish_time_s"] for n in (1, 2, 3)], [74.0, 59.2, 75.2])
+        self.assertEqual([runs[n]["carried_weight_kg"] for n in (1, 2, 3)], [55.0, 52.0, 54.0])
+        self.assertEqual([runs[n]["corners"] for n in (1, 2, 3)], [[1, 2], [1, 1], [3, 3]])
+
+    def test_missing_first_corner_is_not_replaced_by_a_later_one(self):
+        runs = self.load([self.race("1,3")], [self.horse(n, n) for n in (1, 2, 3)])
+        self.assertEqual(runs[2]["corners"], [])
+        self.assertEqual(runs[3]["corners"], [2, 3])
+        unreadable = self.load([self.race("不明")], [self.horse(n, n) for n in (1, 2, 3)])
+        self.assertTrue(all(r["corners"] == [] for r in unreadable.values()))
+
+    def test_disagreeing_race_rows_give_no_corners(self):
+        runs = self.load([self.race("1,2,3"), self.race("3,2,1")], [self.horse(n, n) for n in (1, 2, 3)])
+        self.assertTrue(all(r["corners"] == [] for r in runs.values()))
+
+    def test_target_race_time_and_corners_stay_out_of_the_inputs(self):
+        from forecast_lab.data import strip_prerace
+        runs = self.load([self.race("1,2,3")], [self.horse(n, n) for n in (1, 2, 3)])
+        self.assertTrue({"corners", "finish_time_s", "last_3f_s", "finish"}.isdisjoint(strip_prerace(runs[1])))
+
+
 class Math(unittest.TestCase):
     def test_top3_sums_to_three(self):
         p = np.array([0.3, 0.2, 0.15, 0.1, 0.1, 0.08, 0.07])

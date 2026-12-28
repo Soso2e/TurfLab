@@ -94,6 +94,11 @@ def parse_nar_archive_seconds(value: Any) -> float | None:
     return parse_seconds(value)
 
 
+def parse_carried_weight(value: Any) -> float | None:
+    """NAR prefixes the carried weight of apprentice/female riders with an allowance mark (e.g. "▲52.0")."""
+    return parse_float(re.sub(r"^[▲△☆★◇]+", "", norm_text(value)))
+
+
 def parse_corners(val: Any) -> list[int]:
     if isinstance(val, list):
         out = []
@@ -126,7 +131,9 @@ def find_col(header_norm: list[str], candidates: tuple[str, ...]) -> int:
     return -1
 
 
-def load_nar_csv_dir(csv_dir: Path, before_date: str | None = None, *, preserve_status: bool = False) -> dict[str, Any]:
+def load_nar_csv_dir(csv_dir: Path, before_date: str | None = None, *, preserve_status: bool = False,
+                     archive_values: bool = False) -> dict[str, Any]:
+    """``archive_values`` reads the monthly archive's digit-only times ("1140") and marked weights ("▲52.0")."""
     if not csv_dir.exists() or not csv_dir.is_dir():
         return {"files": 0, "runs": [], "date_range": None, "tracks": []}
 
@@ -243,10 +250,10 @@ def load_nar_csv_dir(csv_dir: Path, before_date: str | None = None, *, preserve_
                     "horse_name": norm_text(r[idx_nm]) if idx_nm >= 0 and idx_nm < len(r) else "",
                     "finish": finish,
                     **({"status": status} if preserve_status else {}),
-                    "finish_time_s": (parse_nar_archive_seconds if preserve_status else parse_seconds)(r[idx_tm]) if idx_tm >= 0 and idx_tm < len(r) else None,
+                    "finish_time_s": (parse_nar_archive_seconds if preserve_status or archive_values else parse_seconds)(r[idx_tm]) if idx_tm >= 0 and idx_tm < len(r) else None,
                     "last_3f_s": parse_float(r[idx_3f]) if idx_3f >= 0 and idx_3f < len(r) else None,
                     "corners": parse_corners(r[idx_cor]) if idx_cor >= 0 and idx_cor < len(r) else [],
-                    "carried_weight_kg": parse_float(r[idx_wt]) if idx_wt >= 0 and idx_wt < len(r) else None,
+                    "carried_weight_kg": (parse_carried_weight if archive_values else parse_float)(r[idx_wt]) if idx_wt >= 0 and idx_wt < len(r) else None,
                     "source": "nar_csv",
                 }
             )
