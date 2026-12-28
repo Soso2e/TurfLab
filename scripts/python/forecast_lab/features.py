@@ -60,7 +60,7 @@ def horse_features(entry: dict[str, Any], race: dict[str, Any], field: int, idx:
     for r in last3:
         n = idx.race_size.get((r["track"], r["date"], r["race_no"]))
         if r.get("corners") and n and n >= 2:
-            early.append((r["corners"][0] - 1) / (n - 1))
+            early.append(min(1.0, (r["corners"][0] - 1) / (n - 1)))  # ranks may count unplaced horses
     f["early3"] = (sum(early) + K_SHRINK * 0.5) / (len(early) + K_SHRINK) - 0.5
     f["has_corner"] = 1.0 if early else 0.0
     if hist:

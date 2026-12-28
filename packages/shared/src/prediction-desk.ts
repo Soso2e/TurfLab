@@ -11,7 +11,7 @@ export const MODEL_WEIGHT_UPDATE_MIN_UNUSED_RACES = 30;
 
 /** 予想AI専用窓口のデフォルトモデル優先順（ローカルAntigravity）。 */
 export const DEFAULT_PREDICTION_DESK_MODELS = [
-  "gemini-4-helium-medium",
+  "gemini-helium-medium",
   "gemini-4-hydrogen-medium",
 ] as const;
 
@@ -27,7 +27,13 @@ export const PREDICTION_BET_PATTERNS = [
 
 export type PredictionBetPattern = (typeof PREDICTION_BET_PATTERNS)[number];
 
-export type PredictionBetTicketType = "trio" | "trifecta";
+export type PredictionBetTicketType = "quinella" | "trio" | "trifecta";
+
+export const PREDICTION_TICKET_LABELS: Record<PredictionBetTicketType, string> = {
+  quinella: "馬連",
+  trio: "三連複",
+  trifecta: "三連単",
+};
 
 export type PredictionBetBucket = "solid" | "longshot" | "trifecta_bonus";
 
@@ -637,16 +643,17 @@ function parseBets(
   return value.map((item, idx) => {
     const b = asObj(item, `bets[${idx}]`);
     const ticketTypeRaw = asOptionalText(b.ticket_type);
-    if (ticketTypeRaw !== "trio" && ticketTypeRaw !== "trifecta") {
+    if (ticketTypeRaw !== "quinella" && ticketTypeRaw !== "trio" && ticketTypeRaw !== "trifecta") {
       throw new Error(
-        `bets[${idx}].ticket_typeはtrioまたはtrifectaが必要です（現在: ${ticketTypeRaw ?? "未指定"}）`,
+        `bets[${idx}].ticket_typeはquinella・trio・trifectaのいずれかが必要です（現在: ${ticketTypeRaw ?? "未指定"}）`,
       );
     }
     const selections = Array.isArray(b.selections)
       ? b.selections.map((n) => Number(n))
       : [];
-    if (selections.length !== 3 || new Set(selections).size !== 3) {
-      throw new Error(`bets[${idx}].selectionsは重複のない3頭が必要です`);
+    const size = ticketTypeRaw === "quinella" ? 2 : 3;
+    if (selections.length !== size || new Set(selections).size !== size) {
+      throw new Error(`bets[${idx}].selectionsは重複のない${size}頭が必要です`);
     }
     for (const num of selections) {
       if (!Number.isInteger(num) || !horseMap.has(num)) {
@@ -669,7 +676,7 @@ function parseBets(
     const reason = asOptionalText(b.reason) ?? "ルール集準拠の仮想買い目";
     return {
       ticket_type: ticketTypeRaw,
-      selections: ticketTypeRaw === "trio" ? [...selections].sort((a, b) => a - b) : selections,
+      selections: ticketTypeRaw === "trifecta" ? selections : [...selections].sort((a, b) => a - b),
       suggested_amount_yen: amountRaw,
       bucket,
       reason,
@@ -1012,8 +1019,8 @@ export function toManualRecordPayload(
       odds_reviewed_last: output.odds_reviewed_last,
       missing_data: output.missing_data,
       pattern_warnings: output.pattern_warnings,
-      horse_assessments: (output.horse_assessments ?? []) as unknown as Row[],
-      coverage_exclusions: (output.coverage_exclusions ?? []) as unknown as Row[],
+      horse_assessments: (output.horse_assessments ?? []).map((a) => ({ ...a })),
+      coverage_exclusions: (output.coverage_exclusions ?? []).map((c) => ({ ...c })),
       source: raceInput.source,
       source_url: raceInput.source_url,
       retrieved_at: raceInput.retrieved_at,
@@ -1194,7 +1201,7 @@ export function summarizePredictionOutput(
   const partnerText = output.partners.map((p) => `${p.horse_number}番${p.horse_name}`).join("・") || "なし";
   const longshotText = output.longshots.map((l) => `${l.horse_number}番${l.horse_name}`).join("・") || "なし";
   const betLines = output.bets.map(
-    (b) => `${b.ticket_type === "trifecta" ? "三連単" : "三連複"} ${b.selections.join("-")} (${b.suggested_amount_yen}円)`,
+    (b) => `${PREDICTION_TICKET_LABELS[b.ticket_type]} ${b.selections.join("-")} (${b.suggested_amount_yen}円)`,
   );
   return [
     `${prefix} パターン: ${output.bet_pattern}`,

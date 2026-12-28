@@ -29,7 +29,7 @@
    - ステップ4までの評価を固めた**後で初めて**データ表末尾のオッズを参照する。
    - 過小評価・妙味・想定外リスクの確認に使い、オッズだけを理由に軸や評価をひっくり返さない。
 6. **買い方パターンと買い目を決める**
-   - 原則は三連複（`trio`）。
+   - 原則は三連複（`trio`）。馬連（`quinella`、2頭）も使える。馬連を含む買い目の `bet_pattern` は `custom` にする。
    - `bet_pattern` は `axis1_6` / `axis2` / `dual_axis` / `solid3_longshot3` / `box4` / `pukupukutan` から選ぶ。
    - `pukupukutan` を選んだ場合は、必ず **三連複2点 + 三連単1点** の計3点にする。
    - 軸・相手を優先順に並べ、本線2頭（axis先頭とaxis次点、1頭軸ならpartners先頭）＋各候補の三連複を比較。採用しない組合せの理由を coverage_exclusions に残す。仮想予算や点数は増やさず入替の検討を行う。
@@ -77,7 +77,7 @@
   ],
   "bets": [
     {
-      "ticket_type": "trio",
+      "ticket_type": "quinella | trio | trifecta",
       "selections": [1, 2, 3],
       "suggested_amount_yen": 100,
       "bucket": "solid | longshot | trifecta_bonus",

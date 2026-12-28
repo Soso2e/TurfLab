@@ -18,7 +18,7 @@ from . import pace as P
 from .models import ConditionalLogit, top3_probabilities, uniform
 from .stats import benjamini_hochberg, paired_difference, pvalue_from_ci, spearman, verdict
 
-VERSION = "forecast-lab-v1"
+VERSION = "forecast-lab-v1.1"  # v1.1: archive times, allowance-marked weights and race-table corners are read
 DEFAULT_CONFIG = {"min_train_races": 150, "refit_days": 7, "holdout_frac": 0.2, "ablate": False, "invariance_samples": 40}
 CAL_BINS = [0, 0.05, 0.1, 0.2, 0.3, 0.5, 1.0000001]
 M0_COLS = [FEATURES.index("form3"), FEATURES.index("has_hist")]
