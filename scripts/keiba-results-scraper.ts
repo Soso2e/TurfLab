@@ -289,6 +289,7 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
   const race_name = clean($("h3").first().text()) || null;
 
   const horses: NarDebaHorse[] = [];
+  let currentDraw: number | null = null;
   const allRows = $("tr.tBorder").first().parent().children("tr").toArray();
 
   for (let idx = 0; idx < allRows.length; idx++) {
@@ -297,20 +298,26 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
     const cells = $(row).children("td");
     if (cells.length < 6) continue;
 
-    const drawRaw = Number(clean(cells.eq(0).text()));
-    const draw_number = Number.isInteger(drawRaw) && drawRaw >= 1 && drawRaw <= 8 ? drawRaw : null;
-    const horse_number = Number(clean(cells.eq(1).text()));
+    // 枠番のマスは枠の1頭目にだけあり、同じ枠の2頭目以降は馬番から始まる。
+    const sharesDraw = cells.eq(0).hasClass("horseNum");
+    const base = sharesDraw ? 0 : 1;
+    if (!sharesDraw) {
+      const drawRaw = Number(clean(cells.eq(0).text()));
+      currentDraw = Number.isInteger(drawRaw) && drawRaw >= 1 && drawRaw <= 8 ? drawRaw : null;
+    }
+    const draw_number = currentDraw;
+    const horse_number = Number(clean(cells.eq(base).text()));
     if (!Number.isInteger(horse_number) || horse_number <= 0) continue;
 
-    const horse_name = clean(cells.eq(2).text());
-    const jockey = stripAffil(cells.eq(3).text()) || null;
+    const horse_name = clean(cells.eq(base + 1).text());
+    const jockey = stripAffil(cells.eq(base + 2).text()) || null;
 
-    const oddsCell = clean(cells.eq(4).text());
+    const oddsCell = clean(cells.eq(base + 3).text());
     const oddsMatch = oddsCell.match(/(\d+(?:\.\d+)?)\s*\((\d+)人気\)/);
     const win_odds = oddsMatch ? Number(oddsMatch[1]) : null;
     const popularity = oddsMatch ? Number(oddsMatch[2]) : null;
 
-    const recCell = clean(cells.eq(5).text());
+    const recCell = clean(cells.eq(base + 4).text());
     const total_record = recCell.match(/全\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
     const track_record = recCell.match(/場\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
     const distance_record = recCell.match(/距\s*(\d+-\s*\d+-\s*\d+-\s*\d+)/)?.[1]?.replace(/\s+/g, "") ?? null;
@@ -335,8 +342,11 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
       const sa = parseSexAge(subCells.eq(0).text());
       sex = sa.sex;
       age = sa.age;
-      const wRaw = Number(clean(subCells.eq(1).text()).replace(/[^\d.]/g, ""));
-      if (Number.isFinite(wRaw) && wRaw > 30) weight_kg = wRaw;
+      // 斤量は毛色・誕生日の後のマスに「▲57.0 3-1-0-5」（減量記号 斤量 斤量別成績）の形で入る。
+      for (let c = 1; c <= 3 && weight_kg === null; c++) {
+        const weight = Number(clean(subCells.eq(c).text()).match(/^[^\d.]*(\d{2}(?:\.\d)?)(?:\s|$)/)?.[1]);
+        if (weight > 30) weight_kg = weight;
+      }
     }
     if (subRows[1]) {
       const subCells = subRows[1].children("td");
@@ -349,7 +359,7 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
     const detailCells = subRows[2] ? subRows[2].children("td").toArray() : [];
     const prior_runs: KeibaPriorRunSummary[] = [];
     for (let rIdx = 0; rIdx < 5; rIdx++) {
-      const cell = cells.eq(6 + rIdx);
+      const cell = cells.eq(base + 5 + rIdx);
       if (!cell || cell.length === 0) continue;
       const cellText = clean(cell.text());
       if (!cellText) continue;
@@ -361,9 +371,11 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
       const finish = finishMatch ? Number(finishMatch[1]) : null;
       const fieldMatch = cellText.match(/(\d+)頭/);
       const fieldSize = fieldMatch ? Number(fieldMatch[1]) : null;
-      const courseMatch = cellText.match(/(\S+)\s+(?:[右左直])(\d{3,4})/);
-      const runTrack = courseMatch?.[1] ?? "";
-      const runDist = courseMatch ? Number(courseMatch[2]) : null;
+      // 地方は「笠松 右1580」、JRAは「Ｊ中京 芝左1600」の形
+      const courseMatch = cellText.match(/(?:\d+頭)?\s*(\S+)\s+(芝|ダ(?:ート)?)?\s*[右左直](?:外|内)?\s*(\d{3,4})/);
+      const runTrack = courseMatch?.[1].replace(/^.*頭/, "").replace(/^[ＪJ]/, "") ?? "";
+      const runSurface = courseMatch?.[2] === "芝" ? "芝" : "ダート";
+      const runDist = courseMatch ? Number(courseMatch[3]) : null;
 
       let corners: number[] = [];
       let last3f: number | null = null;
@@ -385,7 +397,7 @@ export function parseNarDebaTable(html: string): NarDebaTableParsed {
         date,
         track: runTrack,
         distanceM: runDist,
-        surface: "ダート",
+        surface: runSurface,
         fieldSize,
         finish,
         corners,
