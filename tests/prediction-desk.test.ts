@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,6 +11,7 @@ import {
   PREDICTION_RULES_DOC_PATH,
   PREDICTION_SYSTEM_PROMPT_DOC_PATH,
   TRIO_PAYOUT_EXCLUSION_THRESHOLD_YEN,
+  buildPredictionComparison,
   buildPredictionDeskChatPrompt,
   buildPredictionDeskPrompt,
   canProposeModelWeightUpdate,
@@ -27,10 +29,14 @@ import {
 } from "../workers/api/src/prediction-desk";
 import { recordManualResult } from "../workers/api/src/manual-flow";
 import {
+  acquireWorkerLock,
+  computeBackoffMs,
   invokeWithQuotaFallback,
+  releaseWorkerLock,
   resolvePredictionDeskModelCandidates,
   runPredictionDeskChatJob,
   runPredictionDeskJob,
+  runWorkerLoop,
 } from "../scripts/prediction-desk-runner";
 import {
   PredictionDeskPanel,
@@ -763,5 +769,355 @@ describe("prediction-desk chat, revision versioning, runner heartbeat, and UI", 
     expect(html).toContain("予想を実行");
     expect(html).toContain("予想AIチャット");
     expect(html).toContain("real_money: false");
+  });
+
+  it("requeues stale running jobs on claim/heartbeat and supports explicit requeue", async () => {
+    const store = new PredictionDeskStore(createMemoryDeskStorage());
+    const created = await store.createJob(
+      { race_input: sampleCompleteRaceInput() },
+      "2026-12-26T05:00:00.000Z",
+    );
+    const claimed = await store.claimNext("worker-old", "2026-12-26T05:00:05.000Z");
+    expect(claimed?.job_id).toBe(created.job_id);
+    expect(claimed?.status).toBe("running");
+
+    // 10分超過後の heartbeat で stale running が queued に自動復旧される
+    const hbRes = await store.route(
+      new Request("http://127.0.0.1:8787/api/prediction-desk/worker/heartbeat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worker_id: "worker-new" }),
+      }),
+      { now: "2026-12-26T05:11:00.000Z" },
+    );
+    expect(hbRes.status).toBe(200);
+    const hbBody = (await hbRes.json()) as {
+      requeued_stale_count: number;
+      requeued_job_ids: string[];
+      runner: { requeued_stale_count: number; worker_id: string };
+    };
+    expect(hbBody.requeued_stale_count).toBe(1);
+    expect(hbBody.requeued_job_ids).toEqual([created.job_id]);
+    expect(hbBody.runner.requeued_stale_count).toBe(1);
+    expect(hbBody.runner.worker_id).toBe("worker-new");
+
+    const reclaimed = await store.claimNext("worker-new", "2026-12-26T05:11:05.000Z");
+    expect(reclaimed?.job_id).toBe(created.job_id);
+    expect(reclaimed?.worker_id).toBe("worker-new");
+
+    // failed ジョブの明示 requeue
+    await store.failJob(created.job_id, { error: "TEMP_ERROR" }, "2026-12-26T05:11:10.000Z");
+    const reqRes = await store.route(
+      new Request(
+        `http://127.0.0.1:8787/api/prediction-desk/jobs/${encodeURIComponent(created.job_id)}/requeue`,
+        { method: "POST" },
+      ),
+      { now: "2026-12-26T05:11:20.000Z" },
+    );
+    expect(reqRes.status).toBe(200);
+    const requeued = (await reqRes.json()) as { status: string; error: string | null };
+    expect(requeued.status).toBe("queued");
+    expect(requeued.error).toBeNull();
+  });
+
+  it("supports exponential backoff, stale lock recovery, and abortable worker loop", async () => {
+    expect(computeBackoffMs(0, 1000, 10_000)).toBe(1000);
+    expect(computeBackoffMs(1, 1000, 10_000)).toBe(1000);
+    expect(computeBackoffMs(2, 1000, 10_000)).toBe(2000);
+    expect(computeBackoffMs(3, 1000, 10_000)).toBe(4000);
+    expect(computeBackoffMs(10, 1000, 10_000)).toBe(10_000);
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "turflab-desk-lock-"));
+    try {
+      const lockPath = path.join(tmpDir, "worker.lock");
+      // 存在しないPIDのstale lockを書き込んで自動復旧を確認
+      await writeFile(lockPath, "999999\n", "utf8");
+      const first = await acquireWorkerLock(lockPath, process.pid);
+      expect(first.acquired).toBe(true);
+      expect(first.archivedStalePid).toBe(999999);
+      await releaseWorkerLock(lockPath, process.pid);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+
+    let calls = 0;
+    let heartbeats = 0;
+    const errors: Array<{ count: number; delay: number }> = [];
+    const result = await runWorkerLoop({
+      runOnce: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("TRANSIENT");
+        if (calls === 2) return true;
+        return false;
+      },
+      heartbeat: async () => {
+        heartbeats += 1;
+      },
+      intervalMs: 50,
+      maxBackoffMs: 200,
+      maxIterations: 3,
+      onError: (_err, count, delay) => {
+        errors.push({ count, delay });
+      },
+    });
+    expect(result.iterations).toBe(3);
+    expect(result.errors).toBe(1);
+    expect(result.consecutiveErrors).toBe(0);
+    expect(heartbeats).toBe(1);
+    expect(errors).toEqual([{ count: 1, delay: 500 }]);
+  });
+
+  it("fetches race data from local repository with provenance and explicit unconfirmed fields", async () => {
+    const tables = new Map<string, Map<string, Record<string, unknown>>>();
+    const seed = (table: string, idKey: string, row: Record<string, unknown>) => {
+      let map = tables.get(table);
+      if (!map) {
+        map = new Map();
+        tables.set(table, map);
+      }
+      map.set(String(row[idKey]), row);
+    };
+    const stubRepo = {
+      async list(table: string) {
+        return [...(tables.get(table)?.values() ?? [])];
+      },
+      async get(table: string, id: string) {
+        return tables.get(table)?.get(id);
+      },
+    } as unknown as MemoryRepository;
+
+    seed("tracks", "track_id", {
+      track_id: "trk-kochi",
+      name: "高知",
+      jurisdiction: "NAR",
+    });
+    seed("course_layouts", "course_id", {
+      course_id: "crs-kochi-1400",
+      track_id: "trk-kochi",
+      surface: "ダート",
+      distance_m: 1400,
+    });
+    seed("races", "race_id", {
+      race_id: "race-kochi-11",
+      course_id: "crs-kochi-1400",
+      race_date_jst: "2026-12-26",
+      race_no: 11,
+      race_name: "テスト特別",
+      scheduled_start_at: "2026-12-26T16:00:00+09:00",
+      going: "稍重",
+      weather: null,
+      source: "NAR公式出馬表",
+      source_url: "https://www.keiba.go.jp/",
+      retrieved_at: "2026-12-26T14:30:00+09:00",
+    });
+    seed("horses", "horse_id", { horse_id: "h1", horse_name: "アルファ" });
+    seed("horses", "horse_id", { horse_id: "h2", horse_name: "ブラボー" });
+    seed("horses", "horse_id", { horse_id: "h3", horse_name: "チャーリー" });
+    seed("jockeys", "jockey_id", { jockey_id: "j1", jockey_name: "赤岡修次" });
+    seed("race_entries", "entry_id", {
+      entry_id: "e1",
+      race_id: "race-kochi-11",
+      horse_id: "h1",
+      jockey_id: "j1",
+      horse_number: 1,
+      draw_number: 1,
+      weight_kg: 56,
+    });
+    seed("race_entries", "entry_id", {
+      entry_id: "e2",
+      race_id: "race-kochi-11",
+      horse_id: "h2",
+      horse_number: 2,
+      draw_number: 2,
+      weight_kg: 55,
+    });
+    seed("race_entries", "entry_id", {
+      entry_id: "e3",
+      race_id: "race-kochi-11",
+      horse_id: "h3",
+      horse_number: 3,
+      draw_number: 3,
+      weight_kg: 54,
+    });
+    seed("odds_snapshots", "odds_snapshot_id", {
+      odds_snapshot_id: "odd-1",
+      race_id: "race-kochi-11",
+      horse_number: 1,
+      ticket_type: "win",
+      odds: 2.8,
+      source: "NAR公式オッズ",
+      retrieved_at: "2026-12-26T14:40:00+09:00",
+    });
+    seed("performances", "performance_id", {
+      performance_id: "p1",
+      horse_id: "h1",
+      run_date_jst: "2026-12-10",
+      track_name: "高知",
+      distance_m: 1400,
+      finish_position: 1,
+    });
+
+    const store = new PredictionDeskStore(createMemoryDeskStorage());
+    const res = await store.route(
+      new Request("http://127.0.0.1:8787/api/prediction-desk/fetch-race-data", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ race_id: "race-kochi-11" }),
+      }),
+      { repo: stubRepo, now: "2026-12-26T06:00:00.000Z" },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      race_input: {
+        track: string;
+        going: string | null;
+        weather: string | null;
+        horses: Array<{ horse_number: number; horse_name: string; jockey: string | null; odds: number | null; recent_runs: string | null; unconfirmed_fields: string[] }>;
+      };
+      sources: Array<{ key: string; status: string; source: string | null }>;
+      unconfirmed_summary: string[];
+      checklist: { is_provisional: boolean };
+    };
+    expect(body.race_input.track).toBe("高知");
+    expect(body.race_input.going).toBe("稍重");
+    expect(body.race_input.weather).toBeNull();
+    expect(body.race_input.horses).toHaveLength(3);
+    expect(body.race_input.horses[0].jockey).toBe("赤岡修次");
+    expect(body.race_input.horses[0].odds).toBe(2.8);
+    expect(body.race_input.horses[0].recent_runs).toContain("1着");
+    // 未取得項目は推測で埋めず unconfirmed に明示
+    expect(body.race_input.horses[1].odds).toBeNull();
+    expect(body.race_input.horses[1].unconfirmed_fields).toContain("odds");
+    expect(body.checklist.is_provisional).toBe(true);
+    expect(body.sources.find((s) => s.key === "entries")?.status).toBe("ok");
+    expect(body.sources.find((s) => s.key === "odds")?.status).toBe("partial");
+    expect(body.unconfirmed_summary.length).toBeGreaterThan(0);
+  });
+
+  it("creates multi-model batch jobs and builds comparison consensus summary", async () => {
+    const store = new PredictionDeskStore(createMemoryDeskStorage());
+    const raceInput = sampleCompleteRaceInput();
+    const batchRes = await store.route(
+      new Request("http://127.0.0.1:8787/api/prediction-desk/batch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          race_input: raceInput,
+          models: ["gemini-4-helium-medium", "gemini-4-hydrogen-medium"],
+        }),
+      }),
+      { now: "2026-12-26T05:00:00.000Z" },
+    );
+    expect(batchRes.status).toBe(201);
+    const batch = (await batchRes.json()) as {
+      batch_id: string;
+      race_key: string;
+      models: string[];
+      jobs: Array<{ job_id: string; requested_model: string; batch_id: string }>;
+    };
+    expect(batch.models).toEqual(["gemini-4-helium-medium", "gemini-4-hydrogen-medium"]);
+    expect(batch.jobs).toHaveLength(2);
+    expect(batch.jobs[0].batch_id).toBe(batch.batch_id);
+
+    // 1つ目のモデルを完了
+    await store.completeJob(
+      batch.jobs[0].job_id,
+      {
+        selected_model: "gemini-4-helium-medium",
+        output: samplePukupukutanOutput({
+          axis: [{ horse_number: 1, horse_name: "アルファ", reason: "先行安定" }],
+          partners: [
+            { horse_number: 2, horse_name: "ブラボー", reason: "好位差し" },
+            { horse_number: 3, horse_name: "チャーリー", reason: "展開待ち" },
+          ],
+          longshots: [],
+          bets: [
+            {
+              ticket_type: "trio",
+              selections: [1, 2, 3],
+              suggested_amount_yen: 200,
+              bucket: "solid",
+              reason: "本線",
+            },
+          ],
+        }),
+      },
+      { now: "2026-12-26T05:01:00.000Z" },
+    );
+
+    // 2つ目のモデルを完了（同じ軸1番、相手が一部異なる）
+    await store.completeJob(
+      batch.jobs[1].job_id,
+      {
+        selected_model: "gemini-4-hydrogen-medium",
+        output: samplePukupukutanOutput({
+          axis: [{ horse_number: 1, horse_name: "アルファ", reason: "指数トップ" }],
+          partners: [
+            { horse_number: 2, horse_name: "ブラボー", reason: "末脚評価" },
+            { horse_number: 4, horse_name: "デルタ", reason: "一発警戒" },
+          ],
+          longshots: [],
+          bets: [
+            {
+              ticket_type: "trio",
+              selections: [1, 2, 3],
+              suggested_amount_yen: 200,
+              bucket: "solid",
+              reason: "共通本線",
+            },
+            {
+              ticket_type: "trio",
+              selections: [1, 2, 4],
+              suggested_amount_yen: 100,
+              bucket: "longshot",
+              reason: "穴目",
+            },
+          ],
+        }),
+      },
+      { now: "2026-12-26T05:02:00.000Z" },
+    );
+
+    const sessionRes = await store.route(
+      new Request(
+        `http://127.0.0.1:8787/api/prediction-desk/sessions?race_key=${encodeURIComponent(batch.race_key)}`,
+      ),
+      { now: "2026-12-26T05:02:10.000Z" },
+    );
+    expect(sessionRes.status).toBe(200);
+    const session = (await sessionRes.json()) as {
+      comparison: ReturnType<typeof buildPredictionComparison>;
+      batches: Array<{ batch_id: string }>;
+    };
+    expect(session.batches).toHaveLength(1);
+    expect(session.comparison.completed_count).toBe(2);
+    expect(session.comparison.unanimous_axis).toEqual([1]);
+    expect(session.comparison.split_horses).toEqual([3, 4]);
+    expect(session.comparison.common_bet_keys).toEqual(["trio:1-2-3"]);
+
+    // UI レンダリングで新ボタンが表示されることも確認
+    const html = renderToStaticMarkup(
+      createElement(PredictionDeskPanel, {
+        detail: {
+          race: {
+            race_id: "race-kochi-11",
+            race_date_jst: "2026-12-26",
+            track: "高知",
+            race_no: 11,
+            race_name: "テスト特別",
+          },
+          entries: [
+            { entry_id: "e1", horse_number: 1, horse_name: "アルファ" },
+            { entry_id: "e2", horse_number: 2, horse_name: "ブラボー" },
+            { entry_id: "e3", horse_number: 3, horse_name: "チャーリー" },
+          ],
+        },
+        api: async () => ({}),
+        active: false,
+      }),
+    );
+    expect(html).toContain("レースデータ自動取得");
+    expect(html).toContain("複数AIで同時実行");
+    expect(html).toContain("比較モデル");
   });
 });

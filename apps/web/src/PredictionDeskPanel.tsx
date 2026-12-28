@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "../../../packages/shared/src/domain";
 import {
   PREDICTION_TICKET_LABELS,
+  DEFAULT_PREDICTION_DESK_MODELS,
   evaluatePredictionChecklist,
   predictionDeskRaceKey,
   type PredictionDeskChatMessage,
+  type PredictionDeskComparisonSummary,
+  type PredictionDeskFetchResult,
   type PredictionDeskHorseInput,
   type PredictionDeskOutput,
   type PredictionDeskRaceInput,
@@ -16,11 +19,14 @@ interface RunnerStatus {
   last_seen_at: string | null;
   worker_id: string | null;
   stale_after_ms: number;
+  requeued_stale_count?: number;
+  last_requeued_at?: string | null;
 }
 
 interface DeskJobSummary {
   job_id: string;
   kind?: "predict" | "chat";
+  batch_id?: string | null;
   status: "queued" | "running" | "completed" | "failed";
   requested_model: string | null;
   selected_model: string | null;
@@ -40,6 +46,7 @@ interface DeskSessionResponse {
   active_job: DeskJobSummary | null;
   latest_job: DeskJobSummary | null;
   jobs?: DeskJobSummary[];
+  comparison?: PredictionDeskComparisonSummary;
   runner?: RunnerStatus;
   real_money?: false;
   auto_weight_update?: false;
@@ -299,6 +306,12 @@ export function PredictionDeskPanel({
     [detail, evaluations, research],
   );
   const [raceInput, setRaceInput] = useState<PredictionDeskRaceInput>(initialRaceInput);
+  const [fetchResult, setFetchResult] = useState<PredictionDeskFetchResult | null>(null);
+  const [fetchingRaceData, setFetchingRaceData] = useState(false);
+  const [selectedModels, setSelectedModels] = useState<string[]>([
+    ...DEFAULT_PREDICTION_DESK_MODELS,
+  ]);
+  const [customModelInput, setCustomModelInput] = useState("");
   const [session, setSession] = useState<DeskSessionResponse | null>(null);
   const [runner, setRunner] = useState<RunnerStatus | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
@@ -317,6 +330,7 @@ export function PredictionDeskPanel({
 
   useEffect(() => {
     setRaceInput(initialRaceInput);
+    setFetchResult(null);
     setPreviewPrompt(null);
     setSelectedVersion(null);
     setError("");
@@ -364,8 +378,11 @@ export function PredictionDeskPanel({
   }, [active, loadSession]);
 
   const activeJob = session?.active_job ?? null;
+  const comparison = session?.comparison ?? null;
   const isJobActive =
-    activeJob?.status === "queued" || activeJob?.status === "running";
+    activeJob?.status === "queued" ||
+    activeJob?.status === "running" ||
+    (comparison?.active_count ?? 0) > 0;
 
   useEffect(() => {
     if (!active || !isJobActive) return;
@@ -400,6 +417,96 @@ export function PredictionDeskPanel({
   }, [revisions, selectedVersion]);
 
   const messages = session?.messages ?? [];
+
+  async function handleFetchRaceData() {
+    setFetchingRaceData(true);
+    setError("");
+    setNotice("");
+    try {
+      const raceObj = asObj(detail.race);
+      const raceId = asStr(raceObj.race_id);
+      const snapshotId = asStr(detail.snapshot_id ?? asObj(detail.snapshot).snapshot_id);
+      const res = (await api("/prediction-desk/fetch-race-data", {
+        race_id: raceId,
+        snapshot_id: snapshotId,
+        date_jst: raceInput.date_jst,
+        track: raceInput.track,
+        race_no: raceInput.race_no,
+      })) as unknown as PredictionDeskFetchResult;
+      if (res && res.race_input) {
+        setRaceInput(res.race_input);
+        setFetchResult(res);
+        setPreviewPrompt(null);
+        const missingCount = res.unconfirmed_summary?.length ?? 0;
+        setNotice(
+          missingCount > 0
+            ? `レースデータを取得しました（未確認項目 ${missingCount}件を明示）。`
+            : "レースデータ（出走表・オッズ・指数・馬場・傾向）を取得しました。",
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "レースデータ自動取得に失敗しました");
+    } finally {
+      setFetchingRaceData(false);
+    }
+  }
+
+  function handleToggleModel(model: string) {
+    setSelectedModels((prev) =>
+      prev.includes(model) ? prev.filter((m) => m !== model) : [...prev, model],
+    );
+  }
+
+  function handleAddCustomModel() {
+    const trimmed = customModelInput.trim();
+    if (!trimmed) return;
+    setSelectedModels((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    setCustomModelInput("");
+  }
+
+  async function handleRunBatch() {
+    if (selectedModels.length === 0) {
+      setError("同時実行するモデルを1つ以上選択してください。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await api("/prediction-desk/batch", {
+        race_input: raceInput,
+        models: selectedModels,
+        producer: "prediction-desk",
+        register_manual_record: false,
+      });
+      const count = Array.isArray(res.jobs) ? res.jobs.length : selectedModels.length;
+      setNotice(
+        `複数AI同時実行バッチを投入しました (${count}モデル / batch_id=${String(res.batch_id ?? "-")})。`,
+      );
+      prevActiveStatusRef.current = "queued";
+      await loadSession();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "複数AI同時実行の投入に失敗しました");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRequeueJob(jobId: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/prediction-desk/jobs/${encodeURIComponent(jobId)}/requeue`, {});
+      setNotice(`ジョブを再投入しました (${jobId})。`);
+      prevActiveStatusRef.current = "queued";
+      await loadSession();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ジョブ再投入に失敗しました");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handlePreviewPrompt() {
     setBusy(true);
@@ -620,11 +727,25 @@ export function PredictionDeskPanel({
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
           <button
             type="button"
+            disabled={busy || fetchingRaceData}
+            onClick={() => void handleFetchRaceData()}
+          >
+            {fetchingRaceData ? "データ取得中..." : "レースデータ自動取得"}
+          </button>
+          <button
+            type="button"
             className="primary"
             disabled={busy || isJobActive || raceInput.horses.length === 0}
             onClick={() => void handleCreateJob()}
           >
             {isJobActive ? "ジョブ実行中..." : "予想を実行"}
+          </button>
+          <button
+            type="button"
+            disabled={busy || isJobActive || raceInput.horses.length === 0 || selectedModels.length === 0}
+            onClick={() => void handleRunBatch()}
+          >
+            複数AIで同時実行 ({selectedModels.length})
           </button>
           <button
             type="button"
@@ -645,6 +766,54 @@ export function PredictionDeskPanel({
             onClick={() => void loadSession()}
           >
             状態を更新
+          </button>
+        </div>
+
+        {/* 複数AIモデル選択 */}
+        <div
+          style={{
+            marginTop: 10,
+            padding: "8px 10px",
+            borderRadius: 8,
+            border: "1px solid rgba(255,255,255,0.1)",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 8,
+            alignItems: "center",
+            fontSize: 12,
+          }}
+        >
+          <strong>比較モデル:</strong>
+          {Array.from(
+            new Set([...DEFAULT_PREDICTION_DESK_MODELS, ...selectedModels]),
+          ).map((model) => (
+            <label
+              key={model}
+              style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}
+            >
+              <input
+                type="checkbox"
+                checked={selectedModels.includes(model)}
+                onChange={() => handleToggleModel(model)}
+              />
+              <code>{model}</code>
+            </label>
+          ))}
+          <input
+            type="text"
+            placeholder="モデル追加（例: gpt-5.4）"
+            value={customModelInput}
+            onChange={(e) => setCustomModelInput(e.target.value)}
+            style={{ width: 170, fontSize: 12 }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleAddCustomModel();
+              }
+            }}
+          />
+          <button type="button" onClick={handleAddCustomModel} style={{ fontSize: 11 }}>
+            追加
           </button>
         </div>
 
@@ -718,6 +887,60 @@ export function PredictionDeskPanel({
           <strong>{raceInput.source ?? raceInput.source_url ?? "未確認"}</strong> / 取得時刻:{" "}
           <strong>{formatJstTime(raceInput.retrieved_at)}</strong>
         </div>
+
+        {fetchResult && (
+          <div
+            style={{
+              marginBottom: 10,
+              padding: "8px 10px",
+              borderRadius: 8,
+              border: "1px solid rgba(255,255,255,0.14)",
+              fontSize: 12,
+              display: "grid",
+              gap: 6,
+            }}
+          >
+            <div>
+              <strong>自動取得元サマリー</strong>（取得時刻: {formatJstTime(fetchResult.fetched_at)}）
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {fetchResult.sources.map((s) => {
+                const bg =
+                  s.status === "ok"
+                    ? "rgba(124,232,176,0.12)"
+                    : s.status === "partial"
+                      ? "rgba(255,210,125,0.12)"
+                      : "rgba(255,107,107,0.12)";
+                const border =
+                  s.status === "ok"
+                    ? "rgba(124,232,176,0.45)"
+                    : s.status === "partial"
+                      ? "rgba(255,210,125,0.45)"
+                      : "rgba(255,107,107,0.45)";
+                return (
+                  <span
+                    key={s.key}
+                    style={{
+                      padding: "3px 8px",
+                      borderRadius: 6,
+                      background: bg,
+                      border: `1px solid ${border}`,
+                    }}
+                  >
+                    {s.label}: {s.detail}
+                    {s.source ? ` [${s.source}]` : ""}
+                    {s.retrieved_at ? ` @${formatJstTime(s.retrieved_at)}` : " [取得時刻:未確認]"}
+                  </span>
+                );
+              })}
+            </div>
+            {fetchResult.unconfirmed_summary.length > 0 && (
+              <div style={{ color: "#ffd27d" }}>
+                未確認項目（推測で埋めていません）: {fetchResult.unconfirmed_summary.join(" / ")}
+              </div>
+            )}
+          </div>
+        )}
 
         {showEditor && (
           <div
@@ -884,6 +1107,169 @@ export function PredictionDeskPanel({
           </div>
         )}
       </section>
+
+      {/* 複数AI比較表示 */}
+      {comparison && comparison.items.length > 0 && (
+        <section className="panel">
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 8,
+            }}
+          >
+            <h3 style={{ margin: 0 }}>複数AI比較表示（{comparison.items.length}モデル）</h3>
+            <span className="muted" style={{ fontSize: 12 }}>
+              完了 {comparison.completed_count} / 実行・待機 {comparison.active_count} / 失敗{" "}
+              {comparison.failed_count}
+            </span>
+          </div>
+
+          {comparison.completed_count >= 2 && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 6,
+                marginBottom: 10,
+                fontSize: 12,
+              }}
+            >
+              <span
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  background: "rgba(124,232,176,0.12)",
+                  border: "1px solid rgba(124,232,176,0.4)",
+                }}
+              >
+                一致した軸:{" "}
+                {comparison.unanimous_axis.length > 0
+                  ? comparison.unanimous_axis.map((n) => `${n}番`).join("・")
+                  : "なし"}
+              </span>
+              <span
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  background: "rgba(255,210,125,0.12)",
+                  border: "1px solid rgba(255,210,125,0.4)",
+                }}
+              >
+                評価が割れた馬:{" "}
+                {comparison.split_horses.length > 0
+                  ? comparison.split_horses.map((n) => `${n}番`).join("・")
+                  : "なし"}
+              </span>
+              <span
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  background: "rgba(96,165,250,0.12)",
+                  border: "1px solid rgba(96,165,250,0.4)",
+                }}
+              >
+                共通買い目:{" "}
+                {comparison.common_bet_keys.length > 0
+                  ? comparison.common_bet_keys
+                      .map((k) => k.replace("trio:", "三連複 ").replace("trifecta:", "三連単 "))
+                      .join(", ")
+                  : "なし"}
+              </span>
+            </div>
+          )}
+
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>モデル</th>
+                  <th>状態</th>
+                  <th>パターン</th>
+                  <th>軸</th>
+                  <th>相手</th>
+                  <th>ワンチャン</th>
+                  <th>点数 / 仮想額</th>
+                  <th>暫定</th>
+                  <th>操作 / 根拠</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparison.items.map((item) => (
+                  <tr key={item.job_id}>
+                    <td>
+                      <code>{item.model_label}</code>
+                    </td>
+                    <td>{JOB_STATUS_LABELS[item.status]}</td>
+                    <td>
+                      {item.bet_pattern
+                        ? (PATTERN_LABELS[item.bet_pattern] ?? item.bet_pattern)
+                        : "-"}
+                    </td>
+                    <td>
+                      {item.axis.length > 0
+                        ? item.axis.map((p) => `${p.horse_number}番${p.horse_name}`).join("・")
+                        : "-"}
+                    </td>
+                    <td>
+                      {item.partners.length > 0
+                        ? item.partners.map((p) => `${p.horse_number}番`).join("・")
+                        : "-"}
+                    </td>
+                    <td>
+                      {item.longshots.length > 0
+                        ? item.longshots.map((p) => `${p.horse_number}番`).join("・")
+                        : "-"}
+                    </td>
+                    <td>
+                      {item.status === "completed"
+                        ? `${item.bets.length}点 / ${item.total_amount_yen}円`
+                        : "-"}
+                    </td>
+                    <td>
+                      {item.is_provisional === null
+                        ? "-"
+                        : item.is_provisional
+                          ? "暫定"
+                          : "確定"}
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {item.status === "failed" ? (
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <span style={{ color: "#ff9b9b" }}>{item.error ?? "失敗"}</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRequeueJob(item.job_id)}
+                            style={{ fontSize: 11 }}
+                          >
+                            再投入
+                          </button>
+                        </div>
+                      ) : item.revision_version ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedVersion(item.revision_version)}
+                          style={{ fontSize: 11 }}
+                        >
+                          v{item.revision_version}を表示
+                        </button>
+                      ) : (
+                        <span className="muted">
+                          {item.rationale ? item.rationale.slice(0, 48) : "待機中"}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* 予想結果表示（版切替 & manual record接続） */}
       {displayedOutput && currentRevision && (
