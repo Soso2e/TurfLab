@@ -155,7 +155,9 @@ export function buildRaceInputFromDetail(
   research: Row | null = null,
 ): PredictionDeskRaceInput {
   const race = asObj(detail.race);
-  const track = asStr(race.track) ?? "未確認競馬場";
+  // APIの詳細では、競馬場名とコースはraceではなくtrack・courseに入っている。
+  const course = asObj(detail.course);
+  const track = asStr(race.track) ?? asStr(asObj(detail.track).name) ?? "未確認競馬場";
   const raceNoRaw = Number(race.race_no ?? race.race_number ?? 1);
   const raceNo = Number.isInteger(raceNoRaw) && raceNoRaw >= 1 && raceNoRaw <= 12 ? raceNoRaw : 1;
   const raceName = asStr(race.race_name ?? race.name) ?? `${track}${raceNo}R`;
@@ -276,8 +278,8 @@ export function buildRaceInputFromDetail(
     race_no: raceNo,
     race_name: raceName,
     scheduled_start_at_jst: scheduledStartAtJst,
-    surface: asStr(race.surface),
-    distance_m: asNum(race.distance_m),
+    surface: asStr(race.surface ?? course.surface),
+    distance_m: asNum(race.distance_m ?? course.distance_m),
     race_class: asStr(race.race_class ?? race.grade),
     is_final_race: isFinalRace,
     going,
