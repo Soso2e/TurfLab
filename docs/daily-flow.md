@@ -169,4 +169,4 @@ flowchart LR
 
 ## 関連
 
-[race-flow-v2（段階の詳細）](race-flow-v2.md) · [local-cli-operation（CLI運用）](local-cli-operation.md) · [system-guide（図解・プロンプト全文）](system-guide.md) · [data-model（論理DB）](data-model.md) · [windows-tailscale-quickstart](windows-tailscale-quickstart.md)
+[rule-models（ルールモデルの比較）](rule-models.md) · [race-flow-v2（段階の詳細）](race-flow-v2.md) · [local-cli-operation（CLI運用）](local-cli-operation.md) · [system-guide（図解・プロンプト全文）](system-guide.md) · [data-model（論理DB）](data-model.md) · [windows-tailscale-quickstart](windows-tailscale-quickstart.md)

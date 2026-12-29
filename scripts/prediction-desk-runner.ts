@@ -24,6 +24,9 @@ import { configuredCodexModel } from "./ai-child-env";
 import { predictWithCodex } from "./local-codex";
 import { predictWithGemini } from "./local-gemini";
 import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
+import type { RuleModelRef } from "../packages/shared/src/rule-models";
+import { applyRuleModel } from "./rule-model-files";
+import { runRuleTrialArm, type RuleTrialJob } from "./rule-trial-runner";
 import type { FrontDeskMessage } from "../packages/shared/src/front-desk";
 import { processFrontDeskJob, type FrontDeskJobInput } from "./front-desk-runner";
 
@@ -152,6 +155,8 @@ export async function runPredictionDeskJob(params: {
   jobId?: string;
   producer?: string;
   requestedModel?: string | null;
+  /** 採用済みルールモデル。無ければ共通ルールだけ。 */
+  ruleModel?: RuleModelRef | null;
   rulesMarkdown?: string;
   systemPromptMarkdown?: string;
   deps?: PredictionDeskRunnerDeps;
@@ -171,7 +176,7 @@ export async function runPredictionDeskJob(params: {
       : await loadPredictionDeskDocs(repoRoot);
 
   const prompt = buildPredictionDeskPrompt({
-    rulesMarkdown: docs.rulesMarkdown,
+    rulesMarkdown: await applyRuleModel(docs.rulesMarkdown, params.ruleModel, repoRoot),
     systemPromptMarkdown: docs.systemPromptMarkdown,
     raceInput,
     checklist,
@@ -227,6 +232,8 @@ export async function runPredictionDeskChatJob(params: {
   repoRoot?: string;
   workDir: string;
   requestedModel?: string | null;
+  /** 採用済みルールモデル。無ければ共通ルールだけ。 */
+  ruleModel?: RuleModelRef | null;
   rulesMarkdown?: string;
   systemPromptMarkdown?: string;
   deps?: PredictionDeskRunnerDeps;
@@ -245,7 +252,7 @@ export async function runPredictionDeskChatJob(params: {
       : await loadPredictionDeskDocs(repoRoot);
 
   const prompt = buildPredictionDeskChatPrompt({
-    rulesMarkdown: docs.rulesMarkdown,
+    rulesMarkdown: await applyRuleModel(docs.rulesMarkdown, params.ruleModel, repoRoot),
     systemPromptMarkdown: docs.systemPromptMarkdown,
     raceInput,
     checklist,
@@ -480,6 +487,7 @@ async function runCli(): Promise<void> {
       if (await runFrontDesk()) return true;
       const claimed = await api("/prediction-desk/jobs/claim", {
         worker_id: values["worker-id"],
+        capabilities: ["rule_trial"],
       });
       const job = claimed.job as Record<string, unknown> | null;
       if (!job) {
@@ -491,6 +499,18 @@ async function runCli(): Promise<void> {
 
       const jobId = String(job.job_id);
       const isChat = job.kind === "chat";
+      if (job.kind === "rule_trial") {
+        const result = await runRuleTrialArm({
+          job: job as unknown as RuleTrialJob,
+          docs: await loadPredictionDeskDocs(),
+          workDir: path.join(workDir, `rule-trial-${jobId.replace(/[^\p{L}\p{N}.-]+/gu, "_")}`),
+          ledgerRoot: path.join(dataHome, "prediction-desk", "rule-trials"),
+          invoke: predictWithGemini,
+        });
+        const arm = await api(`/prediction-desk/rule-trials/${result.route}`, result.body);
+        console.log(JSON.stringify({ status: arm.status, kind: "rule_trial", job_id: jobId, error: arm.error ?? null }));
+        return true;
+      }
       try {
         if (isChat) {
           const raceKey = typeof job.race_key === "string" ? job.race_key : "";
@@ -516,6 +536,7 @@ async function runCli(): Promise<void> {
             workDir: path.join(workDir, jobId),
             requestedModel:
               typeof job.requested_model === "string" ? job.requested_model : values.model,
+            ruleModel: (job.rule_model as RuleModelRef | null | undefined) ?? null,
           });
           const completed = await api(
             `/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`,
@@ -545,6 +566,7 @@ async function runCli(): Promise<void> {
             producer: typeof job.producer === "string" ? job.producer : "prediction-desk",
             requestedModel:
               typeof job.requested_model === "string" ? job.requested_model : values.model,
+            ruleModel: (job.rule_model as RuleModelRef | null | undefined) ?? null,
           });
           const completed = await api(
             `/prediction-desk/jobs/${encodeURIComponent(jobId)}/complete`,

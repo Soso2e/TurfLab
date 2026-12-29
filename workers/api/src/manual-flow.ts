@@ -71,7 +71,7 @@ export function isPostStartRecord(row: Row | null | undefined): boolean {
   return false;
 }
 
-async function resolveRace(repo: Repository, input: Row): Promise<Row> {
+export async function resolveRace(repo: Repository, input: Row): Promise<Row> {
   if (typeof input.race_id === "string" && input.race_id.trim()) {
     return get(repo, "races", input.race_id.trim());
   }

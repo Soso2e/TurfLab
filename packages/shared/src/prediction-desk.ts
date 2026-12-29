@@ -166,6 +166,14 @@ export interface PredictionDeskOutput {
 
 export type PredictionDeskJobKind = "predict" | "chat";
 
+/** 予想に適用したルールモデル。AIモデル（selected_model）とは別に記録する。 */
+export interface AppliedRuleModel {
+  id: string;
+  version: string;
+  name: string;
+  sha256: string;
+}
+
 export interface PredictionDeskChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -186,6 +194,8 @@ export interface PredictionDeskRevision {
   manual_record_payload: Row;
   manual_record_result: Row | null;
   selected_model: string | null;
+  /** null は共通ルールだけ。旧履歴には無い。 */
+  rule_model?: AppliedRuleModel | null;
   created_at: string;
 }
 
@@ -361,6 +371,7 @@ export function normalizeRaceInput(raw: unknown): PredictionDeskRaceInput {
 
 export function evaluatePredictionChecklist(
   input: PredictionDeskRaceInput,
+  options: { oddsFree?: boolean } = {},
 ): PredictionChecklistResult {
   const total = input.horses.length;
   const oddsCount = input.horses.filter((h) => h.odds !== null).length;
@@ -369,7 +380,7 @@ export function evaluatePredictionChecklist(
   const aptitudeCount = input.horses.filter((h) => h.aptitude !== null).length;
   const styleCount = input.horses.filter((h) => h.running_style !== null).length;
 
-  const items: PredictionChecklistItem[] = [
+  const allItems: PredictionChecklistItem[] = [
     {
       key: "horses",
       label: "全頭情報",
@@ -432,6 +443,7 @@ export function evaluatePredictionChecklist(
     },
   ];
 
+  const items = options.oddsFree ? allItems.filter((item) => item.key !== "odds") : allItems;
   const missingItems = items
     .filter((item) => !item.present)
     .map((item) => `${item.label}（${item.detail}）`);
@@ -522,9 +534,13 @@ export function buildPredictionDeskPrompt(params: {
   systemPromptMarkdown: string;
   raceInput: PredictionDeskRaceInput;
   checklist?: PredictionChecklistResult;
+  /** 比較予想用。オッズ欄を出さない。既定（通常予想）の出力は変わらない。 */
+  oddsFree?: boolean;
+  /** 出力指示の直前に足す節。 */
+  extraSections?: string[];
 }): string {
-  const { rulesMarkdown, systemPromptMarkdown, raceInput } = params;
-  const checklist = params.checklist ?? evaluatePredictionChecklist(raceInput);
+  const { rulesMarkdown, systemPromptMarkdown, raceInput, oddsFree = false } = params;
+  const checklist = params.checklist ?? evaluatePredictionChecklist(raceInput, { oddsFree });
 
   const horseRowsWithoutOdds = raceInput.horses
     .map((h) => {
@@ -593,17 +609,24 @@ export function buildPredictionDeskPrompt(params: {
       ? [`- 未確認メモ: ${raceInput.unconfirmed_notes.join(" / ")}`]
       : []),
     "",
-    "# 出走馬データ表（オッズ除外・先にここで評価を固めること）",
+    oddsFree
+      ? "# 出走馬データ表（オッズなし）"
+      : "# 出走馬データ表（オッズ除外・先にここで評価を固めること）",
     "馬番 | 馬名 | 騎手 | 枠番 | 斤量 | 指数 | 脚質 | 近走 | 適性 | 経験 | 距離実績 | 未確認項目",
     "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     horseRowsWithoutOdds,
     "",
-    "# 【最後に参照】オッズ一覧",
-    "※ 上記の指数・経験・距離実績・適性・馬場・傾向・展開の評価を固めた**後で**参照してください。",
-    "| 馬番 | 馬名 | オッズ | 取得時刻 |",
-    "| --- | --- | --- | --- |",
-    oddsRows,
-    "",
+    ...(oddsFree
+      ? []
+      : [
+          "# 【最後に参照】オッズ一覧",
+          "※ 上記の指数・経験・距離実績・適性・馬場・傾向・展開の評価を固めた**後で**参照してください。",
+          "| 馬番 | 馬名 | オッズ | 取得時刻 |",
+          "| --- | --- | --- | --- |",
+          oddsRows,
+          "",
+        ]),
+    ...(params.extraSections ?? []).flatMap((section) => [section, ""]),
     "# 出力指示",
     "全頭の能力上限・安定性・距離適性・条件適性を独立評価し horse_assessments に記録。軸と相手は優先順。三連複の本線2頭＋各候補を比較し、不採用は coverage_exclusions に具体的理由を記録。点数や金額を増やさず検討してください。",
     "余計な文章を添えず、システムプロンプトの出力JSONスキーマに従った有効なJSONオブジェクトのみを返してください。",
@@ -935,6 +958,7 @@ export function toManualRecordPayload(
     model?: string;
     predicted_at?: string;
     operation_prefix?: string;
+    rule_model?: AppliedRuleModel | null;
   } = {},
 ): Row {
   const producer = meta.producer?.trim() || "prediction-desk";
@@ -945,7 +969,9 @@ export function toManualRecordPayload(
     meta.job_id?.trim() ||
     `desk:${raceInput.date_jst}:${raceInput.track}:${raceInput.race_no}`;
 
+  const ruleModel = meta.rule_model ?? null;
   const rationaleLines = [
+    ...(ruleModel ? [`【ルールモデル】${ruleModel.name}（${ruleModel.id}@${ruleModel.version}）`] : []),
     `【パターン】${output.bet_pattern}${output.is_provisional ? "（暫定）" : ""}`,
     `【軸】${output.axis.map((a) => `${a.horse_number}番${a.horse_name}（${a.reason}）`).join(" / ")}`,
     ...(output.partners.length > 0
@@ -1024,6 +1050,7 @@ export function toManualRecordPayload(
       source: raceInput.source,
       source_url: raceInput.source_url,
       retrieved_at: raceInput.retrieved_at,
+      ...(ruleModel ? { rule_model: { ...ruleModel } } : {}),
     },
   };
 }
