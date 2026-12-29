@@ -97,6 +97,7 @@ import { BoatCollector } from "./boatrace-collector";
 import { KeibaPracticeStore } from "./keiba-practice";
 import { PredictionDeskStore } from "./prediction-desk";
 import { FrontDeskStore } from "./front-desk";
+import { RaceDeskStore } from "./race-desk";
 import {
   getTablesMetadata,
   getTableData,
@@ -556,6 +557,7 @@ export class TurfCoordinator {
   private keibaPractice: KeibaPracticeStore;
   private predictionDesk: PredictionDeskStore;
   private frontDesk: FrontDeskStore;
+  private raceDesk: RaceDeskStore;
   constructor(
     private state: DurableObjectState,
     private env: Env,
@@ -564,6 +566,7 @@ export class TurfCoordinator {
     this.keibaPractice = new KeibaPracticeStore(state);
     this.predictionDesk = new PredictionDeskStore(state.storage);
     this.frontDesk = new FrontDeskStore(state.storage);
+    this.raceDesk = new RaceDeskStore(state.storage);
   }
   async alarm(): Promise<void> {
     const task = this.queue.then(() => this.boat.alarm());
@@ -626,6 +629,13 @@ export class TurfCoordinator {
             provisional: saved?.race_provisional_predictions_date === jstDate(now)
               ? rows(saved.race_provisional_predictions ?? []) : [],
             runner: await this.predictionDesk.runnerStatus(now),
+          });
+        }
+        if (/^\/api\/race-desk(?:\/|$)/.test(bridgePath)) {
+          requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
+          const now = new Date().toISOString();
+          return await this.raceDesk.route(request, {
+            repo: this.underlying(), now, desk: this.predictionDesk, runner: await this.predictionDesk.runnerStatus(now),
           });
         }
         if (bridgePath === "/api/local-predictions/control") {
