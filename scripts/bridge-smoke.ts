@@ -330,6 +330,7 @@ try {
     .getByRole("button", { name: /架空ウィザード1R/ })
     .first()
     .click();
+  await page.getByRole("tab", { name: "予想" }).click();
   await page
     .getByRole("button", { name: "当日の採用版として固定", exact: true })
     .waitFor();

@@ -171,7 +171,8 @@ try {
   await page.getByRole("button", { name: "接続する" }).click();
   await page.getByRole("heading", { name: "本日のレース" }).waitFor();
   const boatProof = await checkBoatMode(page, origin, output, token);
-  await page.getByRole("tab", { name: /設定/ }).click();
+  await page.getByRole("button", { name: "メニュー", exact: true }).click();
+  await page.getByRole("button", { name: /^設定/ }).click();
   await page
     .getByLabel("公式出馬表JSON", { exact: true })
     .fill(JSON.stringify(draft));
@@ -253,15 +254,16 @@ try {
       exact: true,
     })
     .click();
+  await page.getByRole("tab", { name: "結果" }).click();
   await page.getByRole("heading", { name: "このレースの結論" }).waitFor();
   // The race detail uses tabs since the mobile UI redesign.
   // The old details.race-deep-dive accordion no longer exists.
-  await page.getByRole("tab", { name: "予想・展開" }).click();
+  await page.getByRole("tab", { name: "予想" }).click();
   await page
     .getByRole("button", { name: "当日の採用版として固定", exact: true })
     .click();
   await page.getByText("採用版を固定しました", { exact: true }).waitFor();
-  await page.getByRole("tab", { name: "購入" }).click();
+  await page.getByRole("tab", { name: "買う" }).click();
   await page.getByLabel("馬番（ハイフン区切り）", { exact: true }).fill("1");
   await page.getByLabel("本人購入額", { exact: true }).fill("100");
   await page

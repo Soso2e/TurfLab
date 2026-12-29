@@ -7,7 +7,7 @@ import { obj, rows, type Json, type Row } from "../../../packages/shared/src/dom
 type Api = (path: string) => Promise<Row>;
 const s = (v: Json | undefined) => (v == null || v === "" ? "—" : String(v));
 const pct = (v: Json | undefined) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "—");
-const sec = (v: Json | undefined) => {
+export const sec = (v: Json | undefined) => {
   if (typeof v !== "number") return "—";
   const m = Math.floor(v / 60);
   return m ? `${m}:${(v - m * 60).toFixed(1).padStart(4, "0")}` : v.toFixed(1);
