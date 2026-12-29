@@ -39,6 +39,7 @@ import {
   IconMenu,
 } from "./Icons";
 import { BottomNav, BottomSheet, Fold } from "./MobileShell";
+import { RaceDeskSheet } from "./RaceDeskSheet";
 import { RaceTable, type JockeyRate } from "./RaceTable";
 import "./mobile-ui.css";
 import {
@@ -1266,6 +1267,7 @@ function App() {
   const [bookHorseId, setBookHorseId] = useState<string | null>(null);
   const [statsRaceId, setStatsRaceId] = useState<string | null>(null);
   const [raceTab, setRaceTab] = useState("table");
+  const [raceDeskOpen, setRaceDeskOpen] = useState(false);
   const [date, setDate] = useState(today());
   const [data, setData] = useState<Row>();
   const [detail, setDetail] = useState<Row>();
@@ -1361,6 +1363,7 @@ function App() {
       setDetail(d);
       setCustomMarks(readCustomMarks(id));
       setRaceTab("table");
+      setRaceDeskOpen(false);
       setTab("detail");
       window.scrollTo(0, 0);
       const ps = rows(d.predictions);
@@ -2147,7 +2150,20 @@ function App() {
                         : raceState(race, latestResult?.official_status).split(" · ").at(-1);
                     })()}</small>
                   </div>
+                  {storage === "local" && (
+                    <button type="button" className="race-ask" aria-haspopup="dialog" onClick={() => setRaceDeskOpen(true)}>
+                      <IconDesk size={16} />聞く
+                    </button>
+                  )}
                 </div>
+                {raceDeskOpen && (
+                  <RaceDeskSheet key={currentRaceId} api={api} raceId={currentRaceId}
+                    title={`${String(obj(detail.track).name)}${String(race.race_number)}R`}
+                    onClose={() => setRaceDeskOpen(false)}
+                    onChanged={() => void api("/races/" + encodeURIComponent(currentRaceId))
+                      .then((d) => setDetail((now) => (now && obj(now.race).race_id === currentRaceId ? d : now)))
+                      .catch(() => {})} />
+                )}
                 <div className="race-sections" role="tablist" aria-label="レース詳細">
                   <button type="button" role="tab" id="rt-table" aria-selected={raceTab === "table"} aria-controls="rp-table" onClick={() => openRaceTab("table")}>出走表</button>
                   <button type="button" role="tab" id="rt-forecast" aria-selected={raceTab === "forecast"} aria-controls="rp-forecast" onClick={() => openRaceTab("forecast")}>予想</button>

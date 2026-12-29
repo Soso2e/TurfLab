@@ -1008,6 +1008,13 @@ export function toManualRecordPayload(
     note: `[${output.bet_pattern}/${b.bucket}] ${b.reason}`,
   }));
 
+  // 登録後の順位は、軸、相手、ワンチャン、残り（指数順）の順にする。点数は付けない。
+  const picked = [...new Set([...output.axis, ...output.partners, ...output.longshots].map((p) => p.horse_number))];
+  const others = raceInput.horses.filter((h) => !picked.includes(h.horse_number))
+    .sort((a, b) => (b.index_score ?? -1) - (a.index_score ?? -1) || a.horse_number - b.horse_number)
+    .map((h) => h.horse_number);
+  const reasonOf = new Map([...output.axis, ...output.partners, ...output.longshots].map((p) => [p.horse_number, p.reason]));
+
   return {
     race: {
       date_jst: raceInput.date_jst,
@@ -1032,6 +1039,9 @@ export function toManualRecordPayload(
       kind: output.is_provisional ? "prediction_desk_provisional" : "prediction_desk",
       predicted_at: predictedAt,
       rationale: rationaleLines.join("\n"),
+      horse_evaluations: [...picked, ...others].map((horse_number, i) => ({
+        horse_number, rank: i + 1, rationale: reasonOf.get(horse_number) ?? null,
+      })),
       recommendations,
     },
     bets,

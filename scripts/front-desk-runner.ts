@@ -60,7 +60,7 @@ JSONは {horses:[{horse_number:整数,horse_name,recent_runs:[{date_jst:"YYYY-MM
 }
 
 /** 本人に見せてよい理由だけを通し、内部の例外は分かる言葉へ置き換える。 */
-function readable(error: unknown): string {
+export function readable(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   if (message.startsWith("PREDICTION_DESK_ALL_MODELS_FAILED")) return "AIを呼び出せませんでした（利用枠または接続を確認してください）";
   if (/^[A-Z][A-Z0-9_]+(?::|$)/u.test(message) || !message) return "処理中に問題が起きました";
@@ -84,7 +84,10 @@ export async function processFrontDeskJob(job: FrontDeskJobInput, context: Front
   }
 }
 
-async function invoke(job: FrontDeskJobInput, context: FrontDeskRunnerContext, prompt: string, webSearch: boolean, suffix = "") {
+export async function invokeDesk(
+  job: Pick<FrontDeskJobInput, "job_id" | "attempts">, context: Pick<FrontDeskRunnerContext, "workDir" | "deps" | "requestedModel">,
+  prompt: string, webSearch: boolean, suffix = "",
+) {
   const directory = path.join(context.workDir, `${job.job_id}-${job.attempts}${suffix}`);
   const result = await invokeWithQuotaFallback({
     directory, prompt, webSearch, deps: context.deps,
@@ -100,20 +103,20 @@ async function answerQuestion(job: FrontDeskJobInput, context: FrontDeskRunnerCo
   const prompt = buildFrontDeskPrompt({
     board: view.board as unknown as FrontDeskBoard, history: context.history ?? [], question: job.question ?? "",
   });
-  const { raw, model } = await invoke(job, context, prompt, false);
+  const { raw, model } = await invokeDesk(job, context, prompt, false);
   return { body: { answer: parseFrontDeskAnswer(raw) as unknown as Row }, model };
 }
 
 async function fetchRace(job: FrontDeskJobInput, context: FrontDeskRunnerContext, clock: () => Date) {
   const target = job.target;
   if (!target) throw new Error("取得するレースが指定されていません");
-  const { raw, model } = await invoke(job, context, buildFetchPrompt(target, job.date, clock().toISOString()), true);
+  const { raw, model } = await invokeDesk(job, context, buildFetchPrompt(target, job.date, clock().toISOString()), true);
   let race = checkFetchedRace(raw, target, job.date, clock().toISOString());
   const missing = horsesMissingForm(race);
   // 取り直しは1回だけ。発走が近いとき、または失敗したときは、最初に読めた出馬表をそのまま使う。
   if (missing.length && Date.parse(String(race.scheduled_start_at_jst)) - clock().getTime() > REFILL_MARGIN_MS) {
     try {
-      const again = await invoke(job, context, buildRefillPrompt(race, missing, job.date, clock().toISOString()), true, "-refill");
+      const again = await invokeDesk(job, context, buildRefillPrompt(race, missing, job.date, clock().toISOString()), true, "-refill");
       race = fillMissingForm(race, again.raw, job.date);
     } catch (error) {
       console.warn(`[front-desk] refill failed: ${error instanceof Error ? error.message.slice(0, 200) : "UNKNOWN"}`);

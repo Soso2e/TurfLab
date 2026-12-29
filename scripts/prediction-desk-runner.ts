@@ -29,6 +29,8 @@ import { applyRuleModel } from "./rule-model-files";
 import { runRuleTrialArm, type RuleTrialJob } from "./rule-trial-runner";
 import type { FrontDeskMessage } from "../packages/shared/src/front-desk";
 import { processFrontDeskJob, type FrontDeskJobInput } from "./front-desk-runner";
+import type { RaceDeskMessage } from "../packages/shared/src/race-desk";
+import { processRaceDeskJob, raceDeskWorkDir, type RaceDeskJobInput } from "./race-desk-runner";
 
 export interface ModelCandidate {
   provider: "gemini" | "codex";
@@ -483,8 +485,24 @@ async function runCli(): Promise<void> {
       return true;
     };
 
+    // レース窓口（1レース専用）の依頼を1件処理する。
+    const runRaceDesk = async (): Promise<boolean> => {
+      const claimed = await api("/race-desk/jobs/claim", { worker_id: values["worker-id"] }).catch(() => null);
+      if (!claimed?.job) return false;
+      const outcome = await processRaceDeskJob(claimed.job as RaceDeskJobInput, {
+        api: async (route, body) => (await api(route, body)) as Row,
+        exchange: path.join(dataHome, "local-predictions", "exchange"),
+        workDir: raceDeskWorkDir(workDir),
+        history: (claimed.history ?? []) as RaceDeskMessage[],
+        requestedModel: values.model,
+        webLeft: Number(claimed.web_left ?? 0),
+      });
+      console.log(JSON.stringify(outcome));
+      return true;
+    };
+
     const runOnce = async (): Promise<boolean> => {
-      if (await runFrontDesk()) return true;
+      if (await runFrontDesk() || await runRaceDesk()) return true;
       const claimed = await api("/prediction-desk/jobs/claim", {
         worker_id: values["worker-id"],
         capabilities: ["rule_trial"],
