@@ -134,7 +134,9 @@ ${JSON.stringify({
   {
     const nothing = describeFill(before, before, conditions);
     const why = (Array.isArray(raw.limitations) ? raw.limitations : []).find((v): v is string => typeof v === "string" && Boolean(v.trim()));
-    return { ...nothing, text: `${nothing.text}${why ? `\n補えなかった理由: ${why.trim().slice(0, 200)}` : ""}`, model };
+    // AIの説明はコマンド名などを含むため、画面には出さずログに残す。
+    if (why) console.warn(`[race-desk] fill found nothing: ${why.trim().slice(0, 200)}`);
+    return { ...nothing, text: `${nothing.text}\n補えるのは、公式ページを開いて確かめられた情報だけです。今回は確かめられたものがありませんでした。`, model };
   }
 
   // 日次ワーカーと同じ取込口・同じパスで登録する。ワーカーが後で読んでも同じ受領記録が返る。

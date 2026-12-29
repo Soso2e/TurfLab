@@ -306,7 +306,8 @@ export class FrontDeskStore {
       const race = board.races.find((r) => r.race_id === input.race_id);
       requireCondition(race && race.track === job.target?.track && race.race_no === job.target.race_no, "取得したレースがDBにありません", 409);
       Object.assign(job, { status: "completed", race_id: race.race_id, model: input.model ?? null, updated_at: now });
-      this.say(state, "assistant", `取得しました。${describeRace(race)}${input.read_from === "search_summary" ? `\n${SEARCH_SUMMARY_NOTE}` : ""}`, now, { race_ids: [race.race_id], model: job.model });
+      const note = typeof input.note === "string" && input.note ? `\n${input.note.slice(0, 300)}` : "";
+      this.say(state, "assistant", `取得しました。${describeRace(race)}${note}${input.read_from === "search_summary" ? `\n${SEARCH_SUMMARY_NOTE}` : ""}`, now, { race_ids: [race.race_id], model: job.model });
     } else {
       const answer = parseFrontDeskAnswer(obj(input.answer));
       const mentioned = answer.races.map((v) => v.normalize("NFKC").replace(/\s+/gu, ""));

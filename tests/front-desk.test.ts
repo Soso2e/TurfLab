@@ -126,10 +126,14 @@ describe("取得", () => {
   });
 
   it("公式ページを開かずに読んだ値は、そう伝えて記録に残す", async () => {
-    const t = await setup(() => sheet("高知", "31", 11));
+    const card = sheet("高知", "31", 11);
+    const first = rows(rows(card.races)[0]!.horses)[0]!;
+    first.recent_runs = rows(first.recent_runs).slice(0, 1);
+    const t = await setup(() => card);
     await t.say("高知の11Rを取ってきて");
     await t.run();
     expect(t.last(await t.api("/front-desk"))).toContain("検索結果の要約から読んだ値です");
+    expect(t.last(await t.api("/front-desk"))).toContain("近走が3走未満の馬は1番です");
     const [snapshot] = await t.repo.list("race_snapshots");
     expect(obj(obj(snapshot!.evidence_json).research).read_from).toBe("search_summary");
 

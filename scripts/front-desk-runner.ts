@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { obj, rows, type Row } from "../packages/shared/src/domain";
 import { detectJurisdiction, NAR_BABA_CODES } from "../packages/shared/src/course-catalog";
 import {
-  buildFrontDeskPrompt, checkFetchedRace, fillMissingForm, horsesMissingForm, parseFrontDeskAnswer, raceLabel, FRONT_DESK_MODEL,
+  buildFrontDeskPrompt, checkFetchedRace, fillMissingForm, horsesMissingForm, parseFrontDeskAnswer, raceLabel, shortFormNote, FRONT_DESK_MODEL,
   type FrontDeskBoard, type FrontDeskMessage, type RaceTarget,
 } from "../packages/shared/src/front-desk";
 import { configuredCodexModel } from "./ai-child-env";
@@ -146,5 +146,5 @@ async function fetchRace(job: FrontDeskJobInput, context: FrontDeskRunnerContext
     throw new Error(`${raceLabel(target)}をDBに登録できませんでした（${String(issues.at(-1) ?? "理由不明").slice(0, 200)}）`);
   }
   await immutableLocalFile(context.exchange, file, content);
-  return { body: { race_id: saved.race_id!, read_from: obj(race.research).read_from! } as Row, model };
+  return { body: { race_id: saved.race_id!, read_from: obj(race.research).read_from!, note: shortFormNote(rows(race.horses)) } as Row, model };
 }

@@ -151,10 +151,12 @@ describe("質問", () => {
   });
 
   it("何も補えなかったときは、理由を伝える", async () => {
-    const t = await setup(() => ({ weather: null, going: null, track_notes: [], horses: [], limitations: ["公式ページを直接開けない"] }));
+    const t = await setup(() => ({ weather: null, going: null, track_notes: [], horses: [], limitations: ["curl.exe の実行は拒否"] }));
     await t.say(RACE_DESK_FILL_TEXT);
     await t.run();
-    expect((await t.last()).text).toContain("補えなかった理由: 公式ページを直接開けない");
+    const text = String((await t.last()).text);
+    expect(text).toContain("公式ページを開いて確かめられた情報だけ");
+    expect(text).not.toContain("curl");
   });
 
   it("レース一覧は、レースが増えても同じ表を1回しか読まない", async () => {

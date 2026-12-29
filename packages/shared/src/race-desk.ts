@@ -227,7 +227,8 @@ export function describeFill(before: Row, after: Row, conditions: { going: [Json
   if (going && going !== oldGoing) lines.push(`馬場: ${String(going)}`);
   if (weather && weather !== oldWeather) lines.push(`天候: ${String(weather)}`);
   const fields = (h: Row) => rows(h.fields_missing ?? []).reduce((s, g) => s + (Array.isArray(g.missing) ? g.missing.length : 0), 0);
-  const left: string[] = [];
+  const short: string[] = [];
+  let gaps = 0;
   for (const h of rows(after.horses)) {
     const old = rows(before.horses).find((x) => x.horse_number === h.horse_number) ?? {};
     const name = `${String(h.horse_number)}番${String(h.horse_name ?? "")}`;
@@ -240,9 +241,14 @@ export function describeFill(before: Row, after: Row, conditions: { going: [Json
     const jockey = n(h.jockey_notes) > 0 && n(old.jockey_notes) === 0;
     const got = [added ? `近走${added}走` : "", filled ? `近走の空欄${filled}か所` : "", jockey ? "騎手の成績" : ""].filter(Boolean);
     if (got.length) lines.push(`${name}: ${got.join("、")}`);
-    if (Number(h.runs_missing) > 0 || fields(h) > 0) left.push(`${String(h.horse_number)}番`);
+    if (Number(h.runs_missing) > 0) short.push(`${String(h.horse_number)}番`);
+    else if (fields(h) > 0) gaps += 1;
   }
-  const rest = left.length ? `近走がまだ全部そろっていない馬は${left.join("、")}です。` : "近走は全頭そろっています。";
+  // 走数の不足と、通過順などの細かい空欄を分けて伝える。
+  const rest = [
+    short.length ? `公式の成績で確かめた近走が5走に満たない馬は${short.join("、")}です。` : "",
+    gaps ? `${short.length ? "ほかに" : "近走は全頭5走ありますが、"}通過順などの空欄が残る馬が${gaps}頭います。` : "",
+  ].join("") || "近走は全頭そろっています。";
   return {
     changed: lines.length > 0,
     text: lines.length ? `次の情報を補いました。\n${lines.join("\n")}\n${rest}` : `新しく確認できた情報はありませんでした。${rest}`,
