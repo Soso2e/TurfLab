@@ -384,9 +384,10 @@ await page
   .locator("button.race-card")
   .filter({ hasText: "架空レース · ローカル動作確認 " + runId })
   .click();
+await page.getByRole("tab", { name: "結果" }).click();
 await page.getByRole("heading", { name: "このレースの結論" }).waitFor();
-await page.getByRole("tab", { name: "購入" }).click();
-await page.getByRole("heading", { name: "推奨と本人の仮想購入" }).waitFor();
+await page.getByRole("tab", { name: "買う" }).click();
+await page.getByRole("heading", { name: "自分の仮想購入" }).waitFor();
 await page.setViewportSize({ width: 390, height: 844 });
 await page
   .getByRole("button", { name: "変更", exact: true })
@@ -397,7 +398,7 @@ await page.getByLabel("本人購入額", { exact: true }).fill("400");
 await page.getByLabel("買い目・金額・採用版を確認しました（仮想購入）").check();
 await page.getByRole("button", { name: "変更を保存", exact: true }).click();
 await page.getByText("本人の仮想購入を保存しました").waitFor();
-await page.getByRole("heading", { name: "購入の変更履歴" }).waitFor();
+await page.locator("summary", { hasText: "購入の変更履歴" }).waitFor();
 const updated = await call(`/races/${raceId}`);
 if (
   rows(updated.data.bets).filter((b) => b.status === "confirmed").length !==
@@ -415,10 +416,12 @@ await page.screenshot({
   path: `${outputDir}/turflab-mobile-edit.png`,
   fullPage: true,
 });
-await page.getByRole("tab", { name: /ダッシュボード/ }).click();
+await page.getByRole("button", { name: "メニュー", exact: true }).click();
+await page.getByRole("button", { name: /^ダッシュボード/ }).click();
 await page.getByRole("heading", { name: "本人購入の成績" }).waitFor();
 await page.getByRole("heading", { name: "推奨買い目の参考収支" }).waitFor();
-await page.getByRole("tab", { name: /設定/ }).click();
+await page.getByRole("button", { name: "メニュー", exact: true }).click();
+await page.getByRole("button", { name: /^設定/ }).click();
 if (
   !(await page
     .getByLabel("入力種別")
@@ -433,22 +436,22 @@ await page
   .click();
 await page.getByText("保存と読み返しを完了しました").waitFor();
 await page.getByText('"SKIPPED"', { exact: false }).waitFor();
-await page.getByRole("tab", { name: /レース/ }).click();
+await page.getByRole("button", { name: "レース", exact: true }).click();
 await page.locator('input[type="date"]').fill(coreDate);
 await page
   .locator("button.race-card")
   .filter({ hasText: new RegExp(`Core架空レース ${runId} 7`) })
   .click();
-await page.getByRole("tab", { name: "購入" }).click();
+await page.getByRole("tab", { name: "買う" }).click();
 await page.getByRole("button", { name: "見送る", exact: true }).click();
 await page.getByText("見送り記録：", { exact: false }).waitFor();
-await page.getByRole("tab", { name: /レース/ }).click();
+await page.getByRole("button", { name: "レース", exact: true }).click();
 await page
   .locator("button.race-card")
   .filter({ hasText: new RegExp(`Core架空レース ${runId} 1`) })
   .click();
-await page.getByRole("tab", { name: "予想・展開" }).click();
-await page.getByRole("heading", { name: "全馬評価と根拠" }).waitFor();
+await page.getByRole("tab", { name: "予想" }).click();
+await page.locator("summary", { hasText: "全馬評価と根拠" }).waitFor();
 await page.getByRole("heading", { name: /スロー ·/ }).waitFor();
 await page.getByRole("heading", { name: /平均 ·/ }).waitFor();
 await page.getByRole("heading", { name: /ハイ ·/ }).waitFor();
@@ -456,13 +459,14 @@ await page.screenshot({
   path: `${outputDir}/turflab-mobile-core.png`,
   fullPage: true,
 });
-await page.getByRole("tab", { name: /設定/ }).click();
+await page.getByRole("button", { name: "メニュー", exact: true }).click();
+await page.getByRole("button", { name: /^設定/ }).click();
 await page.getByLabel("入力種別").selectOption("prediction");
 await page.getByLabel("取り込みJSON").fill("{");
 await page.getByRole("button", { name: "検証・プレビュー" }).click();
 await page.getByRole("alert").waitFor();
 await page.setViewportSize({ width: 390, height: 844 });
-await page.getByRole("tab", { name: /レース/ }).click();
+await page.getByRole("button", { name: "レース", exact: true }).click();
 await page.getByRole("heading", { name: "本日のレース" }).waitFor();
 await page.locator('input[type="date"]').fill(coreDate);
 // The per-race pipeline history is collapsed by default on the home screen.
@@ -492,9 +496,10 @@ const active = rows(afterReload.data.bets).filter(
 );
 if (active.length !== 1 || active[0].amount_yen !== 400)
   throw new Error("再読込後の本人購入が一致しません");
+await page.getByRole("tab", { name: "結果" }).click();
 await page.getByRole("heading", { name: "このレースの結論" }).waitFor();
-await page.getByRole("tab", { name: "購入" }).click();
-await page.getByRole("heading", { name: "購入の変更履歴" }).waitFor();
+await page.getByRole("tab", { name: "買う" }).click();
+await page.locator("summary", { hasText: "購入の変更履歴" }).waitFor();
 await browser.close();
 await writeFile(
   `${outputDir}/turflab-runtime-report.json`,

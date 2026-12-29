@@ -1,6 +1,6 @@
 import { HorseBook } from "./HorseBook";
 import { RaceStatsView, StatsPage } from "./StatsPage";
-import { isBoatPath, SportSwitch, useSportPath } from "./SportNavigation";
+import { isBoatPath, navigateTo, SportSwitch, useSportPath } from "./SportNavigation";
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -13,7 +13,7 @@ import {
 // 競馬の画面も競技切替や表の見た目に使うので、競艇の部品と一緒に分割しない
 import "./boatrace.css";
 import "./style.css";
-import { HorseNo, Mark, markOf, ProbBar, TicketChip, countdownInfo, ticketTypeName } from "./RaceUi";
+import { HorseNo, Mark, ProbBar, TicketChip, countdownInfo, ticketTypeName } from "./RaceUi";
 import { RaceImportWizard } from "./RaceImportWizard";
 import { CourseSchematic } from "./CourseSchematic";
 import { MobileRaceBrief } from "./MobileRaceBrief";
@@ -36,14 +36,15 @@ import {
   IconZap,
   IconSearch,
   IconDesk,
+  IconMenu,
 } from "./Icons";
-import { RubberDock } from "./RubberDock";
+import { BottomNav, BottomSheet, Fold } from "./MobileShell";
+import { RaceTable, type JockeyRate } from "./RaceTable";
+import "./mobile-ui.css";
 import {
   CopyButton,
   ExpandCardList,
   type ExpandCardItem,
-  GooFilterSvg,
-  GooMarkMenu,
   HoldConfirmButton,
   MorphIslandToast,
   NumberRoll,
@@ -99,9 +100,9 @@ function writeCustomMarks(raceId: string, next: CustomMarksState) {
   }
 }
 
-/** 騎手統計（jockey_stats）から上位1〜5位の騎手に自動印（◎○▲△☆）を割り当てる。 */
-function computeAutoJockeyMarks(detail: Row | undefined, research: Row | undefined): Map<number, { rank: number; mark: string; rateLabel: string }> {
-  const out = new Map<number, { rank: number; mark: string; rateLabel: string }>();
+/** 騎手統計（jockey_stats）を馬番ごとにまとめ、上位1〜5位には自動印（◎○▲△☆）を割り当てる。 */
+function computeJockeyRates(detail: Row | undefined, research: Row | undefined): Map<number, JockeyRate> {
+  const out = new Map<number, JockeyRate>();
   if (!detail) return out;
   const featureRows = rows(detail.jockey_stats ?? []);
   const statList: Row[] = featureRows.length
@@ -109,7 +110,7 @@ function computeAutoJockeyMarks(detail: Row | undefined, research: Row | undefin
     : rows(obj(research?.jockey_stats ?? {}).jockeys ?? []);
   if (!statList.length) return out;
 
-  const scored: { horseNumber: number; score: number; rateLabel: string; starts: number }[] = [];
+  const scored: { horseNumber: number; score: number; rateLabel: string; starts: number; top3Rate: number; atTrack: boolean }[] = [];
   for (const item of statList) {
     const horseNumber = Number(item.horse_number);
     if (!Number.isFinite(horseNumber)) continue;
@@ -123,12 +124,12 @@ function computeAutoJockeyMarks(detail: Row | undefined, research: Row | undefin
     const winRate = Number(bucket.win_rate ?? 0);
     const score = top3Rate * 0.65 + winRate * 0.35;
     const rateLabel = `${useTrack ? "同場" : "通算"}複勝${Math.round(top3Rate * 100)}% (${starts}戦)`;
-    scored.push({ horseNumber, score, rateLabel, starts });
+    scored.push({ horseNumber, score, rateLabel, starts, top3Rate, atTrack: useTrack });
   }
   scored.sort((a, b) => b.score - a.score || b.starts - a.starts);
   const symbols = ["◎", "○", "▲", "△", "☆"];
-  scored.slice(0, 5).forEach((s, idx) => {
-    out.set(s.horseNumber, { rank: idx + 1, mark: symbols[idx], rateLabel: s.rateLabel });
+  scored.forEach((s, idx) => {
+    out.set(s.horseNumber, { rank: idx + 1, mark: symbols[idx] ?? "", rateLabel: s.rateLabel, top3Rate: s.top3Rate, starts: s.starts, atTrack: s.atTrack });
   });
   return out;
 }
@@ -1260,9 +1261,11 @@ function App() {
   const [tab, setTab] = useState(() =>
     window.location.pathname === "/keiba/practice" ? "practice" : "today",
   );
+  const listScroll = useRef(0);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [bookHorseId, setBookHorseId] = useState<string | null>(null);
   const [statsRaceId, setStatsRaceId] = useState<string | null>(null);
-  const [raceTab, setRaceTab] = useState("overview");
+  const [raceTab, setRaceTab] = useState("table");
   const [date, setDate] = useState(today());
   const [data, setData] = useState<Row>();
   const [detail, setDetail] = useState<Row>();
@@ -1354,10 +1357,12 @@ function App() {
   async function openRace(id: string) {
     await action(async () => {
       const d = await api("/races/" + encodeURIComponent(id));
+      if (tab === "today") listScroll.current = window.scrollY;
       setDetail(d);
       setCustomMarks(readCustomMarks(id));
-      setRaceTab("overview");
+      setRaceTab("table");
       setTab("detail");
+      window.scrollTo(0, 0);
       const ps = rows(d.predictions);
       setActivePrediction(
         String(
@@ -1429,7 +1434,7 @@ function App() {
         .filter((e) => e.prediction_id === activePrediction)
         .sort((a, b) => Number(a.rank) - Number(b.rank))
     : [];
-  const autoJockeyMarks = computeAutoJockeyMarks(detail, research);
+  const jockeyRates = computeJockeyRates(detail, research);
   const currentRaceId = String(race?.race_id ?? "");
   const externalMarkCounts = computeExternalMarkCounts(localStatus, currentRaceId);
   const codexHorseRanks = (() => {
@@ -1560,20 +1565,53 @@ function App() {
     setTab("horses");
     window.scrollTo(0, 0);
   };
-  const dockActiveId = tab === "detail" ? "today" : tab;
-  const dockItems = [
+  // 一覧で見ていた位置に戻す
+  const backToList = () => {
+    setTab("today");
+    requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, listScroll.current)));
+  };
+  const openRaceTab = (id: string) => {
+    setRaceTab(id);
+    window.scrollTo(0, 0);
+  };
+  const openTab = (id: string) => {
+    setMenuOpen(false);
+    setTab(id);
+    window.scrollTo(0, 0);
+    if (id === "horses") setBookHorseId(null);
+    if (id === "stats") void action(async () => setStats(await api("/stats")));
+  };
+  const betSize = ["win", "place"].includes(betType) ? 1 : ["trio", "trifecta"].includes(betType) ? 3 : 2;
+  const pickedNumbers = selections.split("-").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const changeSelections = (numbers: number[]) => {
+    setSelections(numbers.join("-"));
+    setConfirmed(false);
+    setOperation(uid());
+  };
+  // 自分の印を ◎○▲△☆ の順に並べた馬番
+  const markedNumbers = detail
+    ? rows(detail.entries)
+        .map((e) => ({ no: Number(e.horse_number), rank: MARK_RANK_MAP[customMarks.horses[String(e.horse_number ?? "")] ?? ""] ?? 0 }))
+        .filter((e) => e.rank > 0)
+        .sort((x, y) => x.rank - y.rank || x.no - y.no)
+        .map((e) => e.no)
+    : [];
+  const navItems = [
     { id: "today", title: "レース", icon: IconRace },
     { id: "desk", title: "窓口", icon: IconDesk },
     { id: "horses", title: "馬図鑑", icon: IconSearch },
-    { id: "practice", title: "練習", icon: IconZap },
-    { id: "racestats", title: "統計", icon: IconTable },
-    { id: "stats", title: "ダッシュボード", icon: IconChart },
-    { id: "db", title: "データベース", icon: IconDatabase },
-    { id: "settings", title: "設定", icon: IconSettings },
+    { id: "menu", title: "メニュー", icon: IconMenu },
   ];
+  const menuItems = [
+    { id: "racestats", title: "統計", hint: "1レースごとの比較表", icon: IconTable },
+    { id: "stats", title: "ダッシュボード", hint: "収支と予想の精度", icon: IconChart },
+    { id: "practice", title: "練習", hint: "過去のレースで予想する", icon: IconZap },
+    { id: "db", title: "データベース", hint: "保存したデータを見る", icon: IconDatabase },
+    { id: "settings", title: "設定", hint: "接続とデータの取り込み", icon: IconSettings },
+  ];
+  const navActiveId = menuOpen || menuItems.some((item) => item.id === tab) ? "menu" : tab === "detail" ? "today" : tab;
   return (
-    <div className="app app-dock-layout horse-sport">
-      <GooFilterSvg />
+    <div className={`app app-dock-layout horse-sport${token && tab === "detail" ? " is-race" : ""}`}>
       <main>
         <header>
           <div className="header-left">
@@ -1702,6 +1740,29 @@ function App() {
                     </button>
                   </div>
                 </div>
+                {nextRace && (() => {
+                  const cd = countdownInfo(countdownMinutes(nextRace.scheduled_start_at));
+                  return (
+                    <ParallaxCard className="next-race" onClick={() => void openRace(String(nextRace.race_id))} maxTilt={3.5}>
+                      <span className="next-label">次のレース</span>
+                      <span className="next-r">
+                        {trackOf(nextRace)} <b>{String(nextRace.race_number)}R</b>
+                      </span>
+                      <span className="next-time">{hhmm(nextRace.scheduled_start_at)}</span>
+                      {cd && <span className={"countdown tone-" + cd.tone}>{cd.label}</span>}
+                      <span className="next-name">{String(nextRace.name)}</span>
+                      <span className="next-picks">
+                        {rows(nextRace.picks).slice(0, 3).map((p) => (
+                          <span key={String(p.rank)} className="pick">
+                            <Mark rank={p.rank} />
+                            <HorseNo n={p.horse_number} fieldSize={Number(nextRace.entry_count) || undefined} size="sm" />
+                          </span>
+                        ))}
+                      </span>
+                      <IconArrowRight size={14} />
+                    </ParallaxCard>
+                  );
+                })()}
                 <div className="day-summary">
                   <div>
                     <span>登録レース</span>
@@ -1758,29 +1819,6 @@ function App() {
                     {Number(purchase.pending_tickets) > 0 && <small>未精算 {String(purchase.pending_tickets)}券</small>}
                   </div>
                 </div>
-                {nextRace && (() => {
-                  const cd = countdownInfo(countdownMinutes(nextRace.scheduled_start_at));
-                  return (
-                    <ParallaxCard className="next-race" onClick={() => void openRace(String(nextRace.race_id))} maxTilt={3.5}>
-                      <span className="next-label">次のレース</span>
-                      <span className="next-r">
-                        {trackOf(nextRace)} <b>{String(nextRace.race_number)}R</b>
-                      </span>
-                      <span className="next-time">{hhmm(nextRace.scheduled_start_at)}</span>
-                      {cd && <span className={"countdown tone-" + cd.tone}>{cd.label}</span>}
-                      <span className="next-name">{String(nextRace.name)}</span>
-                      <span className="next-picks">
-                        {rows(nextRace.picks).slice(0, 3).map((p) => (
-                          <span key={String(p.rank)} className="pick">
-                            <Mark rank={p.rank} />
-                            <HorseNo n={p.horse_number} fieldSize={Number(nextRace.entry_count) || undefined} size="sm" />
-                          </span>
-                        ))}
-                      </span>
-                      <IconArrowRight size={14} />
-                    </ParallaxCard>
-                  );
-                })()}
                 <section className="panel race-panel">
                   <div className="section-heading">
                     <h2>レース一覧</h2>
@@ -2092,400 +2130,53 @@ function App() {
             )}
             {tab === "detail" && detail && race && (
               <>
-                <div className="detail-sticky-bar">
-                  <button
-                    type="button"
-                    className="detail-back-btn"
-                    onClick={() => setTab("today")}
-                  >
-                    ← 一覧へ
+                <div className="race-bar">
+                  <button type="button" className="race-back" aria-label="レース一覧へ戻る" onClick={backToList}>
+                    <IconChevronLeft size={20} />
                   </button>
-                  <div className="detail-sticky-title">
-                    <span>{String(obj(detail.track).name)}</span>
-                    <b>{String(race.race_number)}R</b>
-                    <span className="detail-sticky-name">{String(race.name)}</span>
+                  <div className="race-bar-title">
+                    <h1>{String(obj(detail.track).name)} {String(race.race_number)}R <span>{String(race.name)}</span></h1>
+                    <p>{String(obj(detail.course).surface ?? "")}{String(obj(detail.course).distance_m ?? "")}m・{fieldSize}頭</p>
                   </div>
-                  <button
-                    type="button"
-                    className="detail-stats-btn"
-                    onClick={() => {
-                      setStatsRaceId(String(race.race_id));
-                      setTab("racestats");
-                    }}
-                  >
-                    統計
-                  </button>
-                </div>
-                <div className="page-heading">
-                  <div>
-                    <p className="race-heading-r">
-                      <span>{String(obj(detail.track).name)}</span>
-                      <b>{String(race.race_number)}R</b>
-                    </p>
-                    <h1>{String(race.name)}</h1>
-                    {storage === "local" && snapshotId && (
-                      <button onClick={() => setTab("settings")}>
-                        このsnapshotで入力パック
-                      </button>
-                    )}
-                    <div className="race-meta detail-meta">
-                      <span className="race-time-big">{hhmm(race.scheduled_start_at)} 発走</span>
-                      <span className={"surface surface-" + surfaceClass(obj(detail.course).surface)}>
-                        {String(obj(detail.course).surface ?? "")}{String(obj(detail.course).distance_m ?? "")}m
-                      </span>
-                      <span>{fieldSize}頭</span>
-                      <span className="race-state">{raceState(race, latestResult?.official_status)}</span>
-                      {(() => {
-                        const cd = countdownInfo(countdownMinutes(race.scheduled_start_at));
-                        return cd && !latestResult && cd.tone !== "past" ? (
-                          <span className={"countdown tone-" + cd.tone}><IconClock size={11} /> {cd.label}</span>
-                        ) : null;
-                      })()}
-                    </div>
+                  <div className="race-bar-time">
+                    <b>{hhmm(race.scheduled_start_at)}</b>
+                    <small>{(() => {
+                      const cd = countdownInfo(countdownMinutes(race.scheduled_start_at));
+                      return cd && !latestResult && race.status !== "cancelled" && cd.tone !== "past"
+                        ? cd.label
+                        : raceState(race, latestResult?.official_status).split(" · ").at(-1);
+                    })()}</small>
                   </div>
                 </div>
-                <div className="race-tabs" role="tablist" aria-label="レース詳細">
-                  <button type="button" role="tab" id="rt-overview" aria-selected={raceTab === "overview"} aria-controls="rp-overview" className={"race-tab" + (raceTab === "overview" ? " active" : "")} onClick={() => setRaceTab("overview")}>概要</button>
-                  <button type="button" role="tab" id="rt-horses" aria-selected={raceTab === "horses"} aria-controls="rp-horses" className={"race-tab" + (raceTab === "horses" ? " active" : "")} onClick={() => setRaceTab("horses")}>出走馬</button>
-                  <button type="button" role="tab" id="rt-stats" aria-selected={raceTab === "stats"} aria-controls="rp-stats" className={"race-tab" + (raceTab === "stats" ? " active" : "")} onClick={() => setRaceTab("stats")}>統計</button>
-                  <button type="button" role="tab" id="rt-forecast" aria-selected={raceTab === "forecast"} aria-controls="rp-forecast" className={"race-tab" + (raceTab === "forecast" ? " active" : "")} onClick={() => setRaceTab("forecast")}>予想・展開</button>
-                  <button type="button" role="tab" id="rt-ai-desk" aria-selected={raceTab === "ai-desk"} aria-controls="rp-ai-desk" className={"race-tab" + (raceTab === "ai-desk" ? " active" : "")} onClick={() => setRaceTab("ai-desk")}>予想AI窓口</button>
-                  <button type="button" role="tab" id="rt-bets" aria-selected={raceTab === "bets"} aria-controls="rp-bets" className={"race-tab" + (raceTab === "bets" ? " active" : "")} onClick={() => setRaceTab("bets")}>購入</button>
-                  <button type="button" role="tab" id="rt-result" aria-selected={raceTab === "result"} aria-controls="rp-result" className={"race-tab" + (raceTab === "result" ? " active" : "")} onClick={() => setRaceTab("result")}>結果</button>
+                <div className="race-sections" role="tablist" aria-label="レース詳細">
+                  <button type="button" role="tab" id="rt-table" aria-selected={raceTab === "table"} aria-controls="rp-table" onClick={() => openRaceTab("table")}>出走表</button>
+                  <button type="button" role="tab" id="rt-forecast" aria-selected={raceTab === "forecast"} aria-controls="rp-forecast" onClick={() => openRaceTab("forecast")}>予想</button>
+                  <button type="button" role="tab" id="rt-bets" aria-selected={raceTab === "bets"} aria-controls="rp-bets" onClick={() => openRaceTab("bets")}>買う</button>
+                  <button type="button" role="tab" id="rt-result" aria-selected={raceTab === "result"} aria-controls="rp-result" onClick={() => openRaceTab("result")}>結果</button>
                 </div>
-                <div className="race-tab-panel" role="tabpanel" id="rp-overview" aria-labelledby="rt-overview" hidden={raceTab !== "overview"}>
-                <MobileRaceBrief
-                  race={race}
-                  detail={detail}
-                  prediction={selected}
-                  evaluations={selectedEvaluations}
-                  latestResult={latestResult}
-                  fieldSize={fieldSize}
-                />
-                {rows(detail.reviews ?? []).some((r) => r.source === "github_chat_reference") && (
-                  <section className="panel">
-                    <h2>ChatGPTの振り返り（Core履歴）</h2>
-                    <p className="muted">事後レビューの証拠をレースに紐付けています。正式予想・本人購入・公式精算とは別です。</p>
-                    {rows(detail.reviews ?? [])
-                      .filter((r) => r.source === "github_chat_reference")
-                      .sort((a, b) => String(b.reviewed_at).localeCompare(String(a.reviewed_at)))
-                      .slice(0, 3).map((r) => {
-                        const evidence = obj(r.evidence_json ?? {});
-                        return (
-                          <article key={String(r.review_id)} style={{ marginTop: 10 }}>
-                            <p><strong>事後参考</strong>{evidence.source_claims_official_result_verified === true
-                              ? " · 元レビュー記載：公式照合済み" : " · 元レビューの公式照合は未確認"}</p>
-                            {Array.isArray(r.observations_json) && r.observations_json.length > 0 && (
-                              <p>{r.observations_json.map(String).join(" / ")}</p>
-                            )}
-                            {Array.isArray(r.hypotheses_json) && r.hypotheses_json.length > 0 && (
-                              <p className="muted">検証候補：{r.hypotheses_json.map(String).join(" / ")}</p>
-                            )}
-                            <p className="muted" style={{ fontSize: 12 }}>
-                              元記録：{String(evidence.git_path ?? "未確認")}
-                            </p>
-                          </article>
-                        );
-                      })}
-                  </section>
-                )}
-                <section className="panel">
-                  <h2>このレースの状況</h2>
-                  <p>予想 {predictions.some((p) => p.status === "locked") ? "確定済み" : "未確定"} · {raceState(race, latestResult?.official_status)}</p>
-                  <p>本人の仮想購入 {rows(detail.bets).filter((b) => b.status === "confirmed").length}券</p>
-                  {storage === "local" && <AutomaticBetPlans api={api} race={race} fieldSize={fieldSize} />}
-                  {latestResult?.finish_order_json && (
-                    <div className="race-picks result">
-                      <span className="picks-label">着順</span>
-                      {arr(latestResult, "finish_order_json").slice(0, 3).map((group, i) => (
-                        <span key={i} className="pick">
-                          <span className="finish-pos">{i + 1}着</span>
-                          {(Array.isArray(group) ? group : [group]).map((n, j) => {
-                            const e = rows(detail.entries).find((x) => Number(x.horse_number) === Number(n));
-                            return (
-                              <React.Fragment key={j}>
-                                <HorseNo n={n as Json} fieldSize={fieldSize} size="sm" />
-                                {e && <span className="pick-name">{String(obj(e.horse).horse_name)}</span>}
-                              </React.Fragment>
-                            );
-                          })}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {research && <p>調査保存 {time(researchSnapshot?.captured_at)} · 馬場 {String(research.going ?? "未確認")} ·{" "}
-                    <a href={String(research.source_url)} target="_blank" rel="noreferrer">出馬表の出典</a>
-                  </p>}
-                  {research?.history_version && <p>公式成績の出典付き近走 {officialRunCount}件</p>}
-                </section>
-                {selectedEvaluations.length > 0 && (
-                  <section className="panel marks-panel">
-                    <div className="section-heading">
-                      <h2>予想の印と確率</h2>
-                      <span>{statusNames[String(selected?.status)] ?? ""} · {String(selected?.kind ?? "")}</span>
-                    </div>
-                    <div className="marks-list">
-                      {selectedEvaluations.map((e) => {
-                        const entry = entryById(e.entry_id);
-                        const hNo = String(entry?.horse_number ?? "");
-                        const hNum = Number(entry?.horse_number);
-                        const jKey = String(entry?.jockey_id ?? obj(entry?.jockey ?? {}).jockey_name ?? hNo);
-                        const autoHorseMark = markOf(e.rank);
-                        const customHorseMark = customMarks.horses[hNo] ?? "";
-                        const autoJockey = autoJockeyMarks.get(hNum);
-                        const customJockeyMark = customMarks.jockeys[jKey] ?? "";
-                        const extMarks = externalMarkCounts.get(hNum) ?? [];
-                        const laneMark =
-                          customHorseMark ||
-                          customJockeyMark ||
-                          autoHorseMark ||
-                          autoJockey?.mark ||
-                          extMarks[0]?.mark ||
-                          "";
-                        const laneCls = markToneClass(laneMark);
-                        return (
-                          <div className={"marks-row" + (Number(e.rank) <= 3 ? " top" : "") + (laneCls ? ` ${laneCls}` : "")} key={String(e.evaluation_id)}>
-                            <div className="entry-marks-flow">
-                              <span className="entry-mark-stage" title="自分の印（馬 / 騎手）">
-                                <GooMarkMenu
-                                  value={customHorseMark}
-                                  onChange={(next) => updateHorseMark(hNo, next)}
-                                  ariaLabel={`${hNo}番 馬の手動印`}
-                                />
-                                <GooMarkMenu
-                                  value={customJockeyMark}
-                                  onChange={(next) => updateJockeyMark(jKey, next)}
-                                  ariaLabel={`${String(obj(entry?.jockey ?? {}).jockey_name ?? "騎手")}の手動印`}
-                                />
-                              </span>
-                              <span className="entry-mark-arrow" aria-hidden="true">→</span>
-                              <span className="entry-mark-stage" title="Codexの印（馬 / 騎手）">
-                                {autoHorseMark ? <Mark rank={e.rank} /> : <span className="mark mark-none">—</span>}
-                                {autoJockey && (
-                                  <span className={`jockey-auto-badge ${markToneClass(autoJockey.mark)}`} title={autoJockey.rateLabel}>
-                                    騎{autoJockey.mark}
-                                  </span>
-                                )}
-                              </span>
-                              {extMarks.length > 0 && (
-                                <>
-                                  <span className="entry-mark-arrow" aria-hidden="true">→</span>
-                                  <span className="entry-mark-stage entry-mark-external" title="外部サイトの印（馬のみ・累積）">
-                                    {extMarks.map((em) => (
-                                      <span key={em.mark} className={`ext-acc-chip ${markToneClass(em.mark)}`}>
-                                        {em.mark}{em.count > 1 ? `×${em.count}` : ""}
-                                      </span>
-                                    ))}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                            <HorseNo n={entry?.horse_number} fieldSize={fieldSize} />
-                            <div className="marks-horse">
-                              <strong>{String(obj(entry?.horse ?? {}).horse_name ?? "不明")}</strong>
-                              <small className="jockey-inline">
-                                <span>{String(obj(entry?.jockey ?? {}).jockey_name ?? "")}</span>
-                                {autoJockey && <span className="jockey-rate-hint">{autoJockey.rateLabel}</span>}
-                                {entry?.carried_weight_kg != null && ` · ${String(entry.carried_weight_kg)}kg`}
-                                {e.expected_position && ` · ${String(e.expected_position)}`}
-                              </small>
-                            </div>
-                            <div className="marks-probs">
-                              <label>勝率<ProbBar value={e.win_probability} /></label>
-                              <label>複勝圏<ProbBar value={e.top3_probability} tone="top3" /></label>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-                {storage === "local" && (
-                  <RaceExternalForecasts
-                    status={localStatus}
-                    race={race}
-                    entries={rows(detail.entries)}
-                    fieldSize={fieldSize}
-                  />
-                )}
-                <section className="panel">
-                  <h2>コースと固定入力</h2>
-                  <CourseSchematic course={obj(detail.course)} />
-                  <p>
-                    直線{" "}
-                    {String(obj(detail.course).straight_length_m ?? "未取得")}m
-                    · 初回コーナーまで{" "}
-                    {String(
-                      obj(detail.course).start_to_first_turn_m ?? "未取得",
-                    )}
-                    m · コース版 {String(obj(detail.course).revision)}
-                  </p>
-                  <Evidence row={obj(detail.course)} />
-                  <details>
-                    <summary>コース形状・入力スナップショット</summary>
-                    <JsonView
-                      value={{
-                        course: detail.course,
-                        snapshots: detail.snapshots,
-                      }}
-                    />
-                  </details>
-                </section>
-                </div>
-                <div className="race-tab-panel" role="tabpanel" id="rp-horses" aria-labelledby="rt-horses" hidden={raceTab !== "horses"}>
-                <RacePastRuns api={api} raceId={String(obj(detail.race).race_id)} onOpenBook={openHorseBook} />
                 {horseRuns && (
                   <HorseRunsModal api={api} horseId={horseRuns}
                     before={String(obj(detail.race).race_date_jst ?? "") || null}
                     onClose={() => setHorseRuns(null)} onOpenBook={openHorseBook} />
                 )}
-                <section className="panel">
-                  <h2>出走馬と過去3走</h2>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>印（自分 → Codex → 外部）</th>
-                          <th>馬番</th>
-                          <th>馬 / 騎手</th>
-                          <th>斤量</th>
-                          <th>状態</th>
-                          <th>根拠と戦績</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows(detail.entries).sort((a, b) => Number(a.horse_number) - Number(b.horse_number)).map((e) => {
-                          const observed = rows(research?.horses ?? []).find((h) => h.horse_number === e.horse_number);
-                          const recent = rows(observed?.recent_runs ?? []).slice(0, 3);
-                          const profile = researchProfiles.find((p) => p.horse_id === e.horse_id);
-                          const hNum = Number(e.horse_number);
-                          const aiHorseRank = codexHorseRanks.get(hNum);
-                          const aiHorseMark = aiHorseRank && aiHorseRank <= 5 ? ["◎", "○", "▲", "△", "☆"][aiHorseRank - 1] : "";
-                          const hNo = String(e.horse_number ?? "");
-                          const jKey = String(e.jockey_id ?? obj(e.jockey).jockey_name ?? hNo);
-                          const customHorseMark = customMarks.horses[hNo] ?? "";
-                          const autoJockey = autoJockeyMarks.get(hNum);
-                          const customJockeyMark = customMarks.jockeys[jKey] ?? "";
-                          const extMarks = externalMarkCounts.get(hNum) ?? [];
-                          const laneMark =
-                            customHorseMark ||
-                            customJockeyMark ||
-                            aiHorseMark ||
-                            autoJockey?.mark ||
-                            extMarks[0]?.mark ||
-                            "";
-                          const laneCls = markToneClass(laneMark);
-                          return (
-                          <tr key={String(e.entry_id)} className={laneCls ? `entry-marked-row ${laneCls}` : ""}>
-                            <td className="entry-marks-cell">
-                              <div className="entry-marks-flow">
-                                <span className="entry-mark-stage" title="自分の印（馬 / 騎手）">
-                                  <GooMarkMenu
-                                    value={customHorseMark}
-                                    onChange={(next) => updateHorseMark(hNo, next)}
-                                    ariaLabel={`${hNo}番 馬の手動印`}
-                                  />
-                                  <GooMarkMenu
-                                    value={customJockeyMark}
-                                    onChange={(next) => updateJockeyMark(jKey, next)}
-                                    ariaLabel={`${String(obj(e.jockey).jockey_name ?? "騎手")}の手動印`}
-                                  />
-                                </span>
-                                <span className="entry-mark-arrow" aria-hidden="true">→</span>
-                                <span className="entry-mark-stage" title="Codexの印（馬 / 騎手）">
-                                  {aiHorseRank && aiHorseRank <= 5 ? (
-                                    <Mark rank={aiHorseRank} />
-                                  ) : (
-                                    <span className="mark mark-none">—</span>
-                                  )}
-                                  {autoJockey && (
-                                    <span className={`jockey-auto-badge ${markToneClass(autoJockey.mark)}`} title={autoJockey.rateLabel}>
-                                      騎{autoJockey.mark}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="entry-mark-arrow" aria-hidden="true">→</span>
-                                <span className="entry-mark-stage entry-mark-external" title="外部サイトの印（馬のみ・累積）">
-                                  {extMarks.length > 0 ? (
-                                    extMarks.map((em) => (
-                                      <span key={em.mark} className={`ext-acc-chip ${markToneClass(em.mark)}`}>
-                                        {em.mark}{em.count > 1 ? `×${em.count}` : ""}
-                                      </span>
-                                    ))
-                                  ) : (
-                                    <span className="mark mark-none">—</span>
-                                  )}
-                                </span>
-                              </div>
-                            </td>
-                            <td>
-                              <HorseNo n={e.horse_number} fieldSize={fieldSize} />
-                            </td>
-                            <td>
-                              <button className="link-button" title="過去走を表示" onClick={() => setHorseRuns(String(e.horse_id))}>
-                                <strong>{String(obj(e.horse).horse_name)}</strong>
-                              </button>
-                              <small className="jockey-inline">
-                                <span>{String(obj(e.jockey).jockey_name)}</span>
-                                {autoJockey && <span className="jockey-rate-hint">{autoJockey.rateLabel}</span>}
-                              </small>
-                              {profile && <small>過去の位置取り · {String(obj(profile.features_json).early_position_group)}</small>}
-                            </td>
-                            <td>{e.carried_weight_kg != null ? `${String(e.carried_weight_kg)}kg` : "—"}</td>
-                            <td>
-                              {e.status === "active"
-                                ? "出走"
-                                : <span className="scratched">{String(e.status)}</span>}
-                            </td>
-                            <td>
-                              {!observed && <Evidence row={e} />}
-                              {observed && <details>
-                                <summary>保存した近走 {recent.length}件</summary>
-                                {observed.jockey_observation && <p>{String(observed.jockey_observation)}</p>}
-                                {rows(observed.jockey_notes ?? []).map((note, i) => <p key={i}>
-                                  {String(note.note)} · <a href={String(note.source_url)} target="_blank" rel="noreferrer">騎手の出典</a>
-                                </p>)}
-                                {recent.map((run, i) => (
-                                  <p key={i}>
-                                    {String(run.date_jst)} {String(run.track ?? "")} {String(run.distance_m)}m · {run.finish == null ? "着順未確認" : String(run.finish) + "着"}<br />
-                                    通過順 {arr(run, "corners").join("–") || "未確認"}
-                                    {run.corners_source_url && "（出馬表）"}
-                                    {run.finish_time_s != null && <> · 時計 {String(run.finish_time_s)}秒</>}
-                                    {run.last_3f_s != null && <> · 上がり {String(run.last_3f_s)}秒</>}
-                                    {run.margin && <> · 着差 {String(run.margin)}</>}
-                                    {run.source_url && <> · <a href={String(run.source_url)} target="_blank" rel="noreferrer">成績の出典</a></>}
-                                  </p>
-                                ))}
-                              </details>}
-                              {(!observed || rows(e.past3).length > 0) && <details>
-                                <summary>
-                                  過去3走 {rows(e.past3).length}件
-                                </summary>
-                                {rows(e.past3).length ? (
-                                  <JsonView value={e.past3} />
-                                ) : (
-                                  <p>未取得。ゼロとして扱いません。</p>
-                                )}
-                              </details>}
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-                </div>
-                <div className="race-tab-panel" role="tabpanel" id="rp-stats" aria-labelledby="rt-stats" hidden={raceTab !== "stats"}>
-                  <RaceStatsView
+                <div className="race-tab-panel" role="tabpanel" id="rp-table" aria-labelledby="rt-table" hidden={raceTab !== "table"}>
+                  <RaceTable
+                    key={currentRaceId}
                     api={api}
-                    raceId={String(race.race_id)}
-                    active={raceTab === "stats"}
-                    embedded
-                    onOpenFullStats={(id) => {
-                      setStatsRaceId(id);
-                      setTab("racestats");
-                    }}
+                    raceId={currentRaceId}
+                    entries={rows(detail.entries)}
+                    evaluations={selectedEvaluations}
+                    aiRanks={codexHorseRanks}
+                    jockeyRates={jockeyRates}
+                    externalMarks={externalMarkCounts}
+                    horseMarks={customMarks.horses}
+                    jockeyMarks={customMarks.jockeys}
+                    onHorseMark={updateHorseMark}
+                    onJockeyMark={updateJockeyMark}
+                    research={research}
+                    profiles={researchProfiles}
+                    onOpenRuns={setHorseRuns}
+                    onOpenBook={openHorseBook}
                   />
                 </div>
                 <div className="race-tab-panel" role="tabpanel" id="rp-forecast" aria-labelledby="rt-forecast" hidden={raceTab !== "forecast"}>
@@ -2549,69 +2240,6 @@ function App() {
                   })}
                   {selected ? (
                     <>
-                      <p>
-                        情報締切 {time(selected.information_cutoff_at)} · モデル{" "}
-                        {String(selected.model_version_id)} · snapshot{" "}
-                        {String(selected.snapshot_id)}
-                      </p>
-                      <h3>全馬評価と根拠</h3>
-                      <div className="table-scroll">
-                        <table className="horse-evaluations">
-                          <thead>
-                            <tr>
-                              <th>印・順位</th>
-                              <th>馬</th>
-                              <th>勝率</th>
-                              <th>複勝圏</th>
-                              <th>根拠</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {rows(detail.evaluations)
-                              .filter(
-                                (e) => e.prediction_id === activePrediction,
-                              )
-                              .sort((a, b) => Number(a.rank) - Number(b.rank))
-                              .map((e) => (
-                                <tr key={String(e.evaluation_id)}>
-                                  <td data-label="印・総合点">
-                                    <Mark rank={e.rank} /> {String(e.rank)}位
-                                    <small>
-                                      {e.score == null
-                                        ? "—"
-                                        : Number(e.score).toFixed(2)}
-                                      点
-                                    </small>
-                                  </td>
-                                  <td data-label="馬">
-                                    <span className="horse-cell">
-                                      <HorseNo n={entryById(e.entry_id)?.horse_number} fieldSize={fieldSize} />
-                                      <strong>{String(obj(entryById(e.entry_id)?.horse ?? {}).horse_name ?? "")}</strong>
-                                    </span>
-                                  </td>
-                                  <td data-label="勝率">
-                                    <ProbBar value={e.win_probability} />
-                                  </td>
-                                  <td data-label="複勝圏">
-                                    <ProbBar value={e.top3_probability} tone="top3" />
-                                  </td>
-                                  <td data-label="評価根拠">
-                                    <p>
-                                      {String(
-                                        obj(e.evidence_json).rationale ??
-                                          "未取得",
-                                      )}
-                                    </p>
-                                    <details>
-                                      <summary>推定能力・根拠を見る</summary>
-                                      <JsonView value={e.evidence_json} />
-                                    </details>
-                                  </td>
-                                </tr>
-                              ))}
-                          </tbody>
-                        </table>
-                      </div>
                       {rows(detail.simulations)
                         .filter((s) => s.prediction_id === activePrediction)
                         .map((s) => (
@@ -2672,6 +2300,71 @@ function App() {
                             </details>
                           </div>
                         ))}
+                      <details className="evaluation-details">
+                        <summary>全馬評価と根拠</summary>
+                      <p>
+                        情報締切 {time(selected.information_cutoff_at)} · モデル{" "}
+                        {String(selected.model_version_id)} · snapshot{" "}
+                        {String(selected.snapshot_id)}
+                      </p>
+                      <div className="table-scroll">
+                        <table className="horse-evaluations">
+                          <thead>
+                            <tr>
+                              <th>印・順位</th>
+                              <th>馬</th>
+                              <th>勝率</th>
+                              <th>複勝圏</th>
+                              <th>根拠</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows(detail.evaluations)
+                              .filter(
+                                (e) => e.prediction_id === activePrediction,
+                              )
+                              .sort((a, b) => Number(a.rank) - Number(b.rank))
+                              .map((e) => (
+                                <tr key={String(e.evaluation_id)}>
+                                  <td data-label="印・総合点">
+                                    <Mark rank={e.rank} /> {String(e.rank)}位
+                                    <small>
+                                      {e.score == null
+                                        ? "—"
+                                        : Number(e.score).toFixed(2)}
+                                      点
+                                    </small>
+                                  </td>
+                                  <td data-label="馬">
+                                    <span className="horse-cell">
+                                      <HorseNo n={entryById(e.entry_id)?.horse_number} fieldSize={fieldSize} />
+                                      <strong>{String(obj(entryById(e.entry_id)?.horse ?? {}).horse_name ?? "")}</strong>
+                                    </span>
+                                  </td>
+                                  <td data-label="勝率">
+                                    <ProbBar value={e.win_probability} />
+                                  </td>
+                                  <td data-label="複勝圏">
+                                    <ProbBar value={e.top3_probability} tone="top3" />
+                                  </td>
+                                  <td data-label="評価根拠">
+                                    <p>
+                                      {String(
+                                        obj(e.evidence_json).rationale ??
+                                          "未取得",
+                                      )}
+                                    </p>
+                                    <details>
+                                      <summary>推定能力・根拠を見る</summary>
+                                      <JsonView value={e.evidence_json} />
+                                    </details>
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      </details>
                       <div className="toolbar">
                         <HoldConfirmButton
                           className="primary"
@@ -2797,14 +2490,14 @@ function App() {
                     )}
                   </details>
                 </section>
-                </div>
-                <div className="race-tab-panel" role="tabpanel" id="rp-ai-desk" aria-labelledby="rt-ai-desk" hidden={raceTab !== "ai-desk"}>
+                <Fold title="予想AIに頼む" hint="このレースの予想をAIに作らせる">
+                  {(open) => (
                   <PredictionDeskPanel
                     detail={detail}
                     evaluations={selectedEvaluations}
                     research={research}
                     api={api}
-                    active={raceTab === "ai-desk"}
+                    active={open && raceTab === "forecast"}
                     onManualRegistered={() => {
                       const raceId = String(obj(detail.race).race_id ?? "");
                       if (raceId) {
@@ -2814,71 +2507,66 @@ function App() {
                       }
                     }}
                   />
+                  )}
+                </Fold>
+                {storage === "local" && (
+                  <RaceExternalForecasts
+                    status={localStatus}
+                    race={race}
+                    entries={rows(detail.entries)}
+                    fieldSize={fieldSize}
+                  />
+                )}
+                <Fold title="統計" hint="馬、騎手、馬場、オッズの比較">
+                  {(open) => (
+                  <RaceStatsView
+                    api={api}
+                    raceId={String(race.race_id)}
+                    active={open && raceTab === "forecast"}
+                    embedded
+                    onOpenFullStats={(id) => {
+                      setStatsRaceId(id);
+                      setTab("racestats");
+                    }}
+                  />
+                  )}
+                </Fold>
+                <Fold title="近5走と騎手の表" hint="全頭の保存データと充足率">
+                  <RacePastRuns api={api} raceId={currentRaceId} onOpenBook={openHorseBook} />
+                </Fold>
+                <Fold title="コースと固定入力">
+                  {research && <p>調査保存 {time(researchSnapshot?.captured_at)} · 馬場 {String(research.going ?? "未確認")} ·{" "}
+                    <a href={String(research.source_url)} target="_blank" rel="noreferrer">出馬表の出典</a>
+                  </p>}
+                  {research?.history_version && <p>公式成績の出典付き近走 {officialRunCount}件</p>}
+                  <CourseSchematic course={obj(detail.course)} />
+                  <p>
+                    直線{" "}
+                    {String(obj(detail.course).straight_length_m ?? "未取得")}m
+                    · 初回コーナーまで{" "}
+                    {String(
+                      obj(detail.course).start_to_first_turn_m ?? "未取得",
+                    )}
+                    m · コース版 {String(obj(detail.course).revision)}
+                  </p>
+                  <Evidence row={obj(detail.course)} />
+                  <details>
+                    <summary>コース形状・入力スナップショット</summary>
+                    <JsonView
+                      value={{
+                        course: detail.course,
+                        snapshots: detail.snapshots,
+                      }}
+                    />
+                  </details>
+                  {storage === "local" && snapshotId && (
+                    <button type="button" onClick={() => setTab("settings")}>このsnapshotで入力パック</button>
+                  )}
+                </Fold>
                 </div>
                 <div className="race-tab-panel" role="tabpanel" id="rp-bets" aria-labelledby="rt-bets" hidden={raceTab !== "bets"}>
                 <section className="panel">
-                  <h2>推奨と本人の仮想購入</h2>
-                  <h3>AI参考推奨買い目</h3>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>推奨券種 / 馬番</th>
-                          <th>推奨額</th>
-                          <th>推定確率 / オッズ期待値</th>
-                          <th>根拠</th>
-                          <th>操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows(detail.recommendations)
-                          .filter((r) => r.prediction_id === activePrediction)
-                          .map((r) => (
-                            <tr key={String(r.recommendation_id)}>
-                              <td>
-                                <TicketChip
-                                  type={r.ticket_type}
-                                  selections={arr(r, "selections_json")}
-                                  fieldSize={fieldSize}
-                                />
-                              </td>
-                              <td>{yen(r.suggested_amount_yen)}</td>
-                              <td>
-                                {pct(r.estimated_probability)} /{" "}
-                                {typeof r.estimated_ev === "number"
-                                  ? r.estimated_ev.toFixed(2)
-                                  : "オッズ未取得"}
-                              </td>
-                              <td>{String(r.reason)}</td>
-                              <td>
-                                <button
-                                  className="secondary db-btn-icon"
-                                  style={{ padding: "4px 8px", fontSize: "11px" }}
-                                  onClick={() => {
-                                    setBetType(String(r.ticket_type));
-                                    setSelections(arr(r, "selections_json").join(", "));
-                                    if (typeof r.suggested_amount_yen === "number") {
-                                      setAmount(r.suggested_amount_yen);
-                                    }
-                                    setConfirmed(false);
-                                    setOperation(uid());
-                                    setNotice("推奨買い目をBetフォームに反映しました");
-                                  }}
-                                  title="購入フォームへ反映"
-                                >
-                                  <IconArrowRight size={11} />
-                                  <span>反映</span>
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <p className="muted">
-                    推奨は購入ではありません。本人が選んだ買い目だけを別に記録します。
-                  </p>
-                  <h3>本人の仮想Bet</h3>
+                  <h2>自分の仮想購入</h2>
                   <p>
                     AIの予想は1R1,000円が自動で記録されます（本人の操作は不要）。ここはその上に本人が上乗せする分です。1R・1日の上限はなく、出資金10万円（AI分と共通）の残高内・100円単位。発走後は購入・変更できません。実馬券は購入しません。
                   </p>
@@ -2895,6 +2583,22 @@ function App() {
                       を変更中。元の記録は履歴に残ります。
                     </p>
                   )}
+                  <div className="bet-pick">
+                    <span>{ticketTypeName(betType)}：{betSize}頭を{["exacta", "trifecta"].includes(betType) ? "着順どおりに" : ""}選ぶ</span>
+                    <div className="bet-pick-numbers" role="group" aria-label="馬番を選ぶ">
+                      {rows(detail.entries).map((e) => Number(e.horse_number)).sort((a, b) => a - b).map((no) => (
+                        <button key={no} type="button" aria-label={`${no}番`} aria-pressed={pickedNumbers.includes(no)}
+                          disabled={!pickedNumbers.includes(no) && pickedNumbers.length >= betSize}
+                          onClick={() => changeSelections(pickedNumbers.includes(no) ? pickedNumbers.filter((n) => n !== no) : [...pickedNumbers, no])}>
+                          <HorseNo n={no} fieldSize={fieldSize} />
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" disabled={markedNumbers.length < betSize} onClick={() => changeSelections(markedNumbers.slice(0, betSize))}>
+                      自分の印の順に入れる
+                    </button>
+                    {markedNumbers.length < betSize && <small>出走表で{betSize}頭以上に印をつけると使えます。</small>}
+                  </div>
                   <div className="form-grid">
                     <label>
                       券種
@@ -3141,7 +2845,75 @@ function App() {
                   ) : (
                     <p>まだ購入していません。</p>
                   )}
-                  <h3>購入の変更履歴</h3>
+                </section>
+                <Fold title="AIの参考買い目">
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>推奨券種 / 馬番</th>
+                          <th>推奨額</th>
+                          <th>推定確率 / オッズ期待値</th>
+                          <th>根拠</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows(detail.recommendations)
+                          .filter((r) => r.prediction_id === activePrediction)
+                          .map((r) => (
+                            <tr key={String(r.recommendation_id)}>
+                              <td>
+                                <TicketChip
+                                  type={r.ticket_type}
+                                  selections={arr(r, "selections_json")}
+                                  fieldSize={fieldSize}
+                                />
+                              </td>
+                              <td>{yen(r.suggested_amount_yen)}</td>
+                              <td>
+                                {pct(r.estimated_probability)} /{" "}
+                                {typeof r.estimated_ev === "number"
+                                  ? r.estimated_ev.toFixed(2)
+                                  : "オッズ未取得"}
+                              </td>
+                              <td>{String(r.reason)}</td>
+                              <td>
+                                <button
+                                  className="secondary db-btn-icon"
+                                  style={{ padding: "4px 8px", fontSize: "11px" }}
+                                  onClick={() => {
+                                    setBetType(String(r.ticket_type));
+                                    setSelections(arr(r, "selections_json").join("-"));
+                                    if (typeof r.suggested_amount_yen === "number") {
+                                      setAmount(r.suggested_amount_yen);
+                                    }
+                                    setConfirmed(false);
+                                    setOperation(uid());
+                                    setNotice("推奨買い目をBetフォームに反映しました");
+                                  }}
+                                  title="購入フォームへ反映"
+                                >
+                                  <IconArrowRight size={11} />
+                                  <span>反映</span>
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="muted">
+                    推奨は購入ではありません。本人が選んだ買い目だけを別に記録します。
+                  </p>
+                </Fold>
+                {storage === "local" && (
+                  <Fold title="自動ベットとオッズ">
+                    <AutomaticBetPlans api={api} race={race} fieldSize={fieldSize} />
+                  </Fold>
+                )}
+                <Fold title="購入の変更履歴">
+                  {!rows(detail.bet_changes).length && <p className="muted">変更はありません。</p>}
                   {rows(detail.bet_changes).map((e) => {
                     const before = rows(detail.bets).find(
                       (b) => b.bet_id === e.entity_id,
@@ -3160,11 +2932,47 @@ function App() {
                       </p>
                     );
                   })}
-                </section>
+                </Fold>
                 </div>
                 <div className="race-tab-panel" role="tabpanel" id="rp-result" aria-labelledby="rt-result" hidden={raceTab !== "result"}>
+                <MobileRaceBrief
+                  race={race}
+                  detail={detail}
+                  prediction={selected}
+                  evaluations={selectedEvaluations}
+                  latestResult={latestResult}
+                  fieldSize={fieldSize}
+                />
+                {rows(detail.reviews ?? []).some((r) => r.source === "github_chat_reference") && (
+                  <section className="panel">
+                    <h2>ChatGPTの振り返り（Core履歴）</h2>
+                    <p className="muted">事後レビューの証拠をレースに紐付けています。正式予想・本人購入・公式精算とは別です。</p>
+                    {rows(detail.reviews ?? [])
+                      .filter((r) => r.source === "github_chat_reference")
+                      .sort((a, b) => String(b.reviewed_at).localeCompare(String(a.reviewed_at)))
+                      .slice(0, 3).map((r) => {
+                        const evidence = obj(r.evidence_json ?? {});
+                        return (
+                          <article key={String(r.review_id)} style={{ marginTop: 10 }}>
+                            <p><strong>事後参考</strong>{evidence.source_claims_official_result_verified === true
+                              ? " · 元レビュー記載：公式照合済み" : " · 元レビューの公式照合は未確認"}</p>
+                            {Array.isArray(r.observations_json) && r.observations_json.length > 0 && (
+                              <p>{r.observations_json.map(String).join(" / ")}</p>
+                            )}
+                            {Array.isArray(r.hypotheses_json) && r.hypotheses_json.length > 0 && (
+                              <p className="muted">検証候補：{r.hypotheses_json.map(String).join(" / ")}</p>
+                            )}
+                            <p className="muted" style={{ fontSize: 12 }}>
+                              元記録：{String(evidence.git_path ?? "未確認")}
+                            </p>
+                          </article>
+                        );
+                      })}
+                  </section>
+                )}
                 <section className="panel">
                   <h2>公式結果と翌朝レビュー</h2>
+                  {!rows(detail.results).length && <p className="muted">公式結果はまだありません。取り込み後に着順と精算がここに出ます。</p>}
                   {rows(detail.results).map((r) => (
                     <div key={String(r.result_id)} className="simulation">
                       <strong>
@@ -3172,12 +2980,15 @@ function App() {
                         {statusNames[String(r.official_status)]}
                       </strong>
                       <Evidence row={r} />
+                      <details>
+                        <summary>着順データの原文</summary>
                       <JsonView
                         value={{
                           finish_order: r.finish_order_json,
                           status: r.entry_status_json,
                         }}
                       />
+                      </details>
                       <button
                         disabled={busy || r.official_status === "provisional"}
                         onClick={() =>
@@ -3388,7 +3199,7 @@ function App() {
                 <section className="panel">
                   <h2>接続状態</h2>
                   <p>
-                    ローカルSQLiteデータベースを使用しています。全テーブルのレコードは「データベース」タブから閲覧できます。
+                    ローカルSQLiteデータベースを使用しています。全テーブルのレコードは「メニュー」の「データベース」から閲覧できます。
                   </p>
                   <p>
                     分析元: 既存 ChatGPT タスク（接続検証待ち） · 有料 AI API:
@@ -3587,17 +3398,23 @@ function App() {
       </main>
 
       {token && (
-        <RubberDock
-          items={dockItems}
-          activeId={dockActiveId}
-          onSelect={(id) => {
-            setTab(id);
-            if (id === "horses") setBookHorseId(null);
-            if (id === "stats") {
-              void action(async () => setStats(await api("/stats")));
-            }
-          }}
-        />
+        <BottomNav items={navItems} activeId={navActiveId} onSelect={(id) => (id === "menu" ? setMenuOpen(true) : openTab(id))} />
+      )}
+      {token && menuOpen && (
+        <BottomSheet title="メニュー" onClose={() => setMenuOpen(false)}>
+          <div className="menu-grid">
+            {menuItems.map(({ id, title, hint, icon: Icon }) => (
+              <button key={id} type="button" aria-current={tab === id ? "page" : undefined} onClick={() => openTab(id)}>
+                <Icon size={20} />
+                <span><strong>{title}</strong><small>{hint}</small></span>
+              </button>
+            ))}
+            <button type="button" onClick={() => navigateTo("/boatrace")}>
+              <IconArrowRight size={20} />
+              <span><strong>競艇に切替</strong><small>競艇の画面へ移る</small></span>
+            </button>
+          </div>
+        </BottomSheet>
       )}
 
       {/* Chat Review Modal */}

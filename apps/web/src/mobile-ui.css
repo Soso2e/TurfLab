@@ -1,0 +1,184 @@
+/* 競馬の画面の骨組み、出走表、印の選択（スマホ優先） */
+.horse-sport { --nav-h: 56px; --bar-h: 48px; --tabs-h: 42px; --head-h: 36px; }
+.app.horse-sport main { padding-bottom: calc(var(--nav-h) + 28px + env(safe-area-inset-bottom, 0px)); }
+
+/* 下部メニュー */
+.bottom-nav { position: fixed; inset: auto 0 0; z-index: 950; display: grid; grid-template-columns: repeat(4, minmax(0, 120px)); justify-content: center; padding-bottom: env(safe-area-inset-bottom, 0px); background: #fff; border-top: 1px solid #d9dfd5; }
+.bottom-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: var(--nav-h); padding: 0; border: 0; border-radius: 0; background: none; color: #5a6a61; font-size: 11px; font-weight: 600; outline-offset: -4px; -webkit-tap-highlight-color: transparent; }
+.bottom-nav button[aria-current="page"] { color: #153d32; box-shadow: inset 0 3px 0 #153d32; }
+
+/* 下から出るシート */
+.sheet-layer { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: flex-end; justify-content: center; }
+.sheet-backdrop { position: absolute; inset: 0; background: rgba(8, 20, 15, 0.6); touch-action: none; }
+.sheet { position: relative; width: 100%; max-width: 560px; max-height: 84dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 16px calc(20px + env(safe-area-inset-bottom, 0px)); border-radius: 16px 16px 0 0; background: #fff; color: #1c2f27; outline: none; animation: sheet-up 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.sheet-head { position: sticky; top: -10px; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; background: #fff; }
+.sheet-head h2 { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 18px; font-weight: 700; }
+.sheet-head button { flex: none; min-height: 44px; margin-right: -12px; padding: 0 12px; border: 0; background: none; color: #1f6b52; font-weight: 600; }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+.menu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.menu-grid button { display: flex; align-items: center; gap: 10px; min-height: 64px; padding: 8px 12px; border: 0; border-radius: 10px; background: #eef2ea; color: #1c2f27; text-align: left; }
+.menu-grid button[aria-current="page"] { box-shadow: inset 0 0 0 2px #153d32; }
+.menu-grid svg { flex: none; color: #1f6b52; }
+.menu-grid span { min-width: 0; }
+.menu-grid strong, .menu-grid small { display: block; }
+.menu-grid strong { font-size: 14px; }
+.menu-grid small { color: #52645b; line-height: 1.4; }
+
+/* 折りたたみ */
+.fold { min-width: 0; border-radius: 12px; background: #fff; border: 1px solid #e0e5da; }
+.fold > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 8px 14px; cursor: pointer; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: ""; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid #5a6a61; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.fold[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.fold > summary strong, .fold > summary small { display: block; }
+.fold > summary strong { font-size: 15px; }
+.fold > summary small { margin-top: 2px; color: #52645b; font-size: 12px; }
+.fold-body { min-width: 0; padding: 4px 14px 14px; }
+.fold-body > .panel { margin: 0; padding: 0; border: 0; box-shadow: none; background: none; }
+
+/* レースの見出しとタブ */
+.race-bar { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; height: var(--bar-h); padding-right: 14px; background: #153d32; color: #fff; }
+.race-back { display: grid; place-items: center; flex: none; width: 44px; height: 44px; min-height: 0; padding: 0; border: 0; background: none; color: #fff; }
+.race-back:hover { background: rgba(255, 255, 255, 0.12); }
+.race-bar-title { flex: 1; min-width: 0; }
+.race-bar-title h1 { overflow: hidden; font-size: 16px; font-weight: 700; line-height: 1.3; letter-spacing: 0; white-space: nowrap; text-overflow: ellipsis; }
+.race-bar-title h1 span { margin-left: 4px; font-size: 13px; font-weight: 500; }
+.race-bar-title p { color: #cfe0d6; font-size: 12px; line-height: 1.3; }
+.race-bar-time { flex: none; padding-left: 10px; text-align: right; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.race-bar-time b, .race-bar-time small { display: block; }
+.race-bar-time b { font-size: 16px; }
+.race-bar-time small { color: #ffd98a; font-size: 12px; font-weight: 600; }
+.race-sections { position: sticky; top: var(--bar-h); z-index: 49; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: var(--tabs-h); background: #fff; border-bottom: 1px solid #d9dfd5; }
+.race-sections button { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: #52645b; font-size: 14px; font-weight: 500; outline-offset: -4px; }
+.race-sections button[aria-selected="true"] { color: #153d32; font-weight: 700; box-shadow: inset 0 -3px 0 #153d32; }
+.is-race .race-tab-panel { margin-top: 12px; }
+.is-race .race-tab-panel > * { margin: 0; animation: none; }
+
+/* 出走表 */
+.is-race #rp-table { margin-top: 0; }
+.race-table { background: #fff; font-variant-numeric: tabular-nums; }
+.rt-head { position: sticky; top: calc(var(--bar-h) + var(--tabs-h)); z-index: 48; display: flex; align-items: center; height: var(--head-h); padding: 0 8px; background: #f4f5f0; color: #52645b; font-size: 12px; }
+.rt-no { display: grid; flex: none; place-items: center; width: 28px; }
+.rt-mark { display: grid; flex: none; width: 48px; text-align: center; }
+.rt-name { flex: 1; min-width: 0; }
+.rt-views { display: flex; padding: 2px; border-radius: 8px; background: #e3e8df; }
+.rt-views button { height: 30px; min-height: 0; padding: 0 11px; border: 0; background: none; color: #46574e; font-size: 12px; font-weight: 600; }
+.rt-views button[aria-pressed="true"] { background: #fff; color: #153d32; }
+.rt-wide-labels { display: none; }
+.rt-note { padding: 6px 12px; color: #96503d; font-size: 12px; line-height: 1.5; }
+/* 見出し・タブ・列名・下部メニューを除いた高さを頭数で割る */
+.rt-row { display: flex; align-items: stretch; height: clamp(38px, calc((100dvh - var(--bar-h) - var(--tabs-h) - var(--head-h) - var(--nav-h) - env(safe-area-inset-bottom, 0px) - 1px) / var(--rows)), 54px); padding: 0 8px; border-bottom: 1px solid #e8ece4; }
+.rt-row.lane-m1 { background: #fdf1f0; }
+.rt-row.lane-m2 { background: #eff5ff; }
+.rt-row.lane-m3 { background: #eefaf2; }
+.rt-row.lane-m4 { background: #fef8ea; }
+.rt-row.lane-m5 { background: #f5f2fd; }
+.rt-row.is-out .rt-name strong { color: #76847c; text-decoration: line-through; }
+.rt-row.is-out .rt-name small { color: #b3341f; }
+.rt-row .horse-no { min-width: 24px; height: 24px; }
+.rt-main { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: #1c2f27; text-align: left; outline-offset: -3px; -webkit-tap-highlight-color: transparent; }
+.rt-main:hover { background: rgba(21, 61, 50, 0.05); }
+.rt-main .rt-name strong, .rt-main .rt-name small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rt-main .rt-name strong { font-size: 14px; font-weight: 700; line-height: 1.25; }
+.rt-main .rt-name small { color: #52645b; font-size: 11px; line-height: 1.3; }
+.rt-metric { display: none; flex: none; align-items: center; }
+[data-view="win"] .rt-win, [data-view="runs"] .rt-runs, [data-view="jockey"] .rt-jockey { display: flex; }
+.rt-win { gap: 8px; }
+.rt-rate { width: 74px; text-align: right; }
+.rt-rate b { display: block; font-size: 14px; line-height: 1.2; }
+.rt-rate i { display: block; height: 4px; margin-top: 2px; border-radius: 2px; background: #e6ebe2; }
+.rt-rate i i { margin: 0; background: #1f7a5a; }
+.rt-runs { gap: 3px; }
+.rt-runs span { display: grid; place-items: center; width: 23px; height: 24px; border-radius: 4px; font-size: 13px; font-weight: 700; }
+.rt-runs .top-1 { background: #f6d766; }
+.rt-runs .top-2, .rt-runs .top-3 { background: #dfe9d9; }
+.rt-jockey { flex-direction: column; align-items: flex-end; justify-content: center; width: 86px; }
+.rt-jockey b { font-size: 14px; line-height: 1.2; }
+.rt-jockey small { color: #52645b; font-size: 11px; line-height: 1.3; }
+
+/* 印 */
+.mark-trigger { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; outline-offset: -3px; -webkit-tap-highlight-color: transparent; }
+.mark-trigger:hover { background: none; }
+.mark-dot { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #eef1eb; color: #52645b; font-size: 18px; font-weight: 700; line-height: 1; }
+.mark-dot.tone-m1 { background: #fbdcda; color: #a81e14; }
+.mark-dot.tone-m2 { background: #dbe8fd; color: #1b4bb5; }
+.mark-dot.tone-m3 { background: #dbf3e2; color: #14603a; }
+.mark-dot.tone-m4 { background: #fdeec2; color: #8a4504; }
+.mark-dot.tone-m5 { background: #e9e4fb; color: #5b25b5; }
+.mark-dot.tone-clear { background: #e6e9e4; color: #1c2f27; font-size: 13px; }
+.mark-picker { position: fixed; inset: 0; z-index: 1100; background: rgba(8, 20, 15, 0.72); touch-action: none; animation: mark-dim 140ms ease-out; }
+.mark-option { position: absolute; display: flex; align-items: center; gap: 10px; height: 44px; min-height: 0; padding: 0; border: 0; border-radius: 22px; background: none; white-space: nowrap; animation: mark-pop 220ms cubic-bezier(0.22, 1.3, 0.36, 1); -webkit-tap-highlight-color: transparent; }
+.mark-option:hover { background: none; }
+.is-right .mark-option { flex-direction: row-reverse; }
+.mark-option .mark-dot { flex: none; width: 44px; height: 44px; font-size: 24px; }
+.mark-option .mark-dot.tone-clear { font-size: 13px; }
+.mark-option[aria-pressed="true"] .mark-dot { box-shadow: 0 0 0 3px #ffd98a; }
+.mark-option:focus-visible { outline: 3px solid #8fc4ff; outline-offset: 2px; }
+.mark-name { overflow: hidden; max-width: calc(100vw - 150px); padding: 3px 9px; border-radius: 6px; background: #14231c; color: #fff; font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
+.mark-option.is-target { animation: none; }
+.mark-option.is-target .mark-dot { background: #1c2f27; color: #fff; box-shadow: inset 0 0 0 2px #fff; }
+.mark-option.is-target .mark-name { color: #ffd98a; }
+@keyframes mark-dim { from { opacity: 0; } }
+@keyframes mark-pop { from { transform: translateY(var(--from, 0)) scale(0.5); } }
+
+/* 馬の詳細 */
+.hs-jockey { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid #e8ece4; }
+.hs-jockey > span { flex: 1; min-width: 0; }
+.hs-jockey small { display: block; margin-top: 2px; color: #52645b; font-size: 12px; }
+.hs-jockey .mark-trigger { flex: none; width: 48px; height: 48px; }
+.hs-jockey .mark-trigger .mark-dot { width: 44px; height: 44px; font-size: 22px; }
+.hs-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.hs-facts dt { color: #52645b; font-size: 11px; }
+.hs-facts dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.hs-probs { display: grid; gap: 6px; margin-bottom: 8px; }
+.hs-probs label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; color: #52645b; font-size: 12px; }
+.horse-sheet h3 { margin: 14px 0 4px; font-size: 14px; }
+.hs-note { margin: 6px 0; font-size: 13px; line-height: 1.7; }
+.hs-run { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid #eef1eb; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hs-run > b { flex: none; width: 38px; font-size: 15px; }
+.hs-run > span { flex: 1; min-width: 0; }
+.hs-run small { display: block; color: #52645b; font-size: 11px; line-height: 1.5; }
+.hs-run .hs-time { flex: none; text-align: right; }
+.hs-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.hs-actions button { min-height: 44px; padding: 0 8px; }
+
+/* 買い目の馬番 */
+.bet-pick { display: grid; gap: 8px; margin: 12px 0; font-size: 13px; }
+.bet-pick-numbers { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; }
+.bet-pick-numbers button { display: grid; place-items: center; min-height: 44px; padding: 0; }
+.bet-pick-numbers button[aria-pressed="true"] { background: #153d32; border-color: #153d32; }
+.bet-pick > button { justify-self: start; min-height: 44px; }
+.bet-pick small { color: #52645b; }
+
+@media (max-width: 640px) {
+  .is-race header, .is-race footer { display: none; }
+  .is-race .race-bar, .is-race .race-sections, .is-race .race-table { margin-left: -10px; margin-right: -10px; }
+  /* 下部メニューの分は main の余白で確保する。style.css の body の余白と二重にしない */
+  body:has(.bottom-nav) { padding-bottom: 0; }
+  .app.is-race main { padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px)); }
+  .is-race .race-tab-panel:not(#rp-table) { padding-bottom: 20px; }
+  .horse-sport .page-heading { gap: 10px; margin-bottom: 14px; }
+  .horse-sport .page-heading .eyebrow { display: none; }
+  .date-toolbar { gap: 6px; flex-wrap: nowrap; }
+  .date-toolbar button { flex: none; min-height: 44px; padding: 0 10px; white-space: nowrap; }
+  .date-toolbar input { flex: 1; min-width: 0; min-height: 44px; }
+  .date-toolbar .db-btn-icon span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* 広い画面では3種類の数字を並べて出す */
+@media (min-width: 900px) {
+  .race-table[data-view] .rt-metric { display: flex; }
+  .rt-views { display: none; }
+  .rt-wide-labels, .rt-main { gap: 28px; }
+  .rt-wide-labels { display: flex; text-align: right; }
+  .rt-wide-labels span:nth-child(1) { width: 104px; }
+  .rt-wide-labels span:nth-child(2) { width: 127px; }
+  .rt-wide-labels span:nth-child(3) { width: 104px; }
+  .rt-jockey { width: 104px; }
+  .rt-row { height: 48px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet, .mark-picker, .mark-option { animation: none; }
+}
+
+.evaluation-details { margin: 12px 0; }
+.evaluation-details > summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-weight: 600; }
