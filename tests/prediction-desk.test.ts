@@ -301,8 +301,8 @@ describe("prediction-desk runner model selection and fallback", () => {
     const built = buildRaceInputFromDetail({
       race: { race_date_jst: "2026-12-26", track: "高知", race_no: 11, race_name: "テスト" },
       entries: [
-        { horse_number: 1, horse_name: "アルファ", past3: [run("2026-11-01", 4), run("2026-12-26", 1), run("2026-12-05", 2)] },
-        { horse_number: 2, horse_name: "ブラボー", past3: [] },
+        { horse_number: 1, horse_name: "アルファ", past5: [run("2026-11-01", 4), run("2026-12-26", 1), run("2026-12-05", 2)] },
+        { horse_number: 2, horse_name: "ブラボー", past5: [] },
       ],
     });
     const text = built.horses[0].recent_runs!;

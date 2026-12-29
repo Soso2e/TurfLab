@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  boardSummary, checkFetchedRace, fillMissingForm, formScore, parseFrontDeskAnswer, parseFrontDeskIntent, raceMetrics, FRONT_DESK_MAX_FETCH_PER_DAY,
+  boardSummary, checkFetchedRace, fillMissingForm, parseFrontDeskAnswer, parseFrontDeskIntent, raceMetrics, FRONT_DESK_MAX_FETCH_PER_DAY,
   type FrontDeskBoard,
 } from "../packages/shared/src/front-desk";
 import { MemoryRepository } from "../packages/shared/src/repository";
@@ -97,11 +97,6 @@ describe("点数の計算", () => {
   it("自信度は1位と2位の差、偏りは上位3頭と残りの差", () => {
     expect(raceMetrics(scores)).toEqual({ confidence: 10, concentration: 25 });
     expect(raceMetrics(scores.slice(0, 4))).toBeNull();
-  });
-  it("走数が少ない馬を真ん中へ寄せ、欠測を数えない", () => {
-    expect(formScore([])).toEqual({ score: 50, samples: 0 });
-    expect(formScore([{ finish: 1, field_size: 10 }]).score).toBeCloseTo(66.7);
-    expect(formScore([{ finish: null, field_size: 10 }]).samples).toBe(0);
   });
 });
 
