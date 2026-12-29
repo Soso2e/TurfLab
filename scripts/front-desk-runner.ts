@@ -146,5 +146,5 @@ async function fetchRace(job: FrontDeskJobInput, context: FrontDeskRunnerContext
     throw new Error(`${raceLabel(target)}をDBに登録できませんでした（${String(issues.at(-1) ?? "理由不明").slice(0, 200)}）`);
   }
   await immutableLocalFile(context.exchange, file, content);
-  return { body: { race_id: saved.race_id! } as Row, model };
+  return { body: { race_id: saved.race_id!, read_from: obj(race.research).read_from! } as Row, model };
 }

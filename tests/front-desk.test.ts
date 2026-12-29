@@ -125,6 +125,22 @@ describe("取得", () => {
     expect(await t.run()).toBeNull();
   });
 
+  it("公式ページを開かずに読んだ値は、そう伝えて記録に残す", async () => {
+    const t = await setup(() => sheet("高知", "31", 11));
+    await t.say("高知の11Rを取ってきて");
+    await t.run();
+    expect(t.last(await t.api("/front-desk"))).toContain("検索結果の要約から読んだ値です");
+    const [snapshot] = await t.repo.list("race_snapshots");
+    expect(obj(obj(snapshot!.evidence_json).research).read_from).toBe("search_summary");
+
+    const raw = sheet("高知", "31", 12);
+    obj(rows(raw.races)[0]!.research).read_from = "official_page";
+    const opened = await setup(() => raw);
+    await opened.say("高知の12Rを取ってきて");
+    await opened.run();
+    expect(opened.last(await opened.api("/front-desk"))).toMatch(/^取得しました(?!.*検索結果の要約)/su);
+  });
+
   it("別のレースや欠けた出馬表は登録せず、理由を伝える", async () => {
     const t = await setup(() => sheet("高知", "31", 10));
     await t.say("高知の11Rを取ってきて");

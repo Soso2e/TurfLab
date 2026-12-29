@@ -4,7 +4,7 @@ import { DomainError, jstDate, obj, requireCondition, str, type Row } from "../.
 import { normalizeTrackName } from "../../../packages/shared/src/course-catalog";
 import type { Repository } from "../../../packages/shared/src/repository";
 import {
-  boardSummary, describeRace, parseFrontDeskAnswer, parseFrontDeskIntent, raceLabel, raceMetrics, rankRaces, sortScores,
+  boardSummary, describeRace, parseFrontDeskAnswer, parseFrontDeskIntent, raceLabel, raceMetrics, rankRaces, SEARCH_SUMMARY_NOTE, sortScores,
   FRONT_DESK_MAX_FETCH_PER_DAY, FRONT_DESK_MAX_FETCH_PER_MESSAGE, FRONT_DESK_MAX_TEXT, FRONT_DESK_MODEL, FRONT_DESK_TRACKS,
   type BoardRace, type DrawBias, type FrontDeskBoard, type FrontDeskMessage, type HorseScore, type RaceTarget, type ScoreBasis,
 } from "../../../packages/shared/src/front-desk";
@@ -306,7 +306,7 @@ export class FrontDeskStore {
       const race = board.races.find((r) => r.race_id === input.race_id);
       requireCondition(race && race.track === job.target?.track && race.race_no === job.target.race_no, "取得したレースがDBにありません", 409);
       Object.assign(job, { status: "completed", race_id: race.race_id, model: input.model ?? null, updated_at: now });
-      this.say(state, "assistant", `取得しました。${describeRace(race)}`, now, { race_ids: [race.race_id], model: job.model });
+      this.say(state, "assistant", `取得しました。${describeRace(race)}${input.read_from === "search_summary" ? `\n${SEARCH_SUMMARY_NOTE}` : ""}`, now, { race_ids: [race.race_id], model: job.model });
     } else {
       const answer = parseFrontDeskAnswer(obj(input.answer));
       const mentioned = answer.races.map((v) => v.normalize("NFKC").replace(/\s+/gu, ""));

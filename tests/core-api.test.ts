@@ -9,7 +9,7 @@ const setup = (answers: (Error | number)[]) => {
       calls.push(url);
       const next = answers.shift() ?? 200;
       if (next instanceof Error) throw next;
-      return new Response(JSON.stringify({ ok: true }), { status: next });
+      return new Response(next >= 500 ? "Network connection lost." : JSON.stringify(next === 200 ? { ok: true } : { error: "x" }), { status: next });
     }) as unknown as typeof fetch,
     wait: async (ms) => { waits.push(ms); },
   });
@@ -19,7 +19,7 @@ const lost = () => new TypeError("fetch failed");
 
 describe("Coreへの通信", () => {
   it("回答の保存中に接続が切れても、送り直して残す", async () => {
-    const t = setup([lost(), lost()]);
+    const t = setup([lost(), 500]);
     await expect(t.api("/race-desk/jobs/a/complete", { reply: "x" })).resolves.toEqual({ ok: true });
     expect(t.calls).toHaveLength(3);
     expect(t.waits).toEqual([500, 2000]);

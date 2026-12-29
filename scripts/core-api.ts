@@ -32,7 +32,16 @@ export function createCoreApi(params: {
         await wait(delay);
         continue;
       }
-      if (!response.ok) throw new Error(`CORE_HTTP_${response.status}`);
+      if (!response.ok) {
+        // Core自身の返事は必ず {error} を持つ。無い5xxは、手前の中継でCoreとの接続が切れたもの。
+        const body = await response.json().catch(() => null) as { error?: unknown } | null;
+        const delay = RETRY_WAITS_MS[attempt];
+        if (response.status >= 500 && !body?.error && delay !== undefined && retryable(route)) {
+          await wait(delay);
+          continue;
+        }
+        throw new Error(`CORE_HTTP_${response.status}`);
+      }
       return (await response.json()) as Record<string, unknown>;
     }
   };

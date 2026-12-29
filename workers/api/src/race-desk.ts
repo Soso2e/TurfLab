@@ -88,6 +88,7 @@ export async function raceDeskFacts(repo: Repository, raceId: string, now: strin
       straight_length_m: course?.straight_length_m ?? null,
       going: own.find((s) => s.going)?.going ?? null, weather: own.find((s) => s.weather)?.weather ?? null,
       track_notes: (research.track_notes ?? []) as Json,
+      card_read_from: research.read_from ?? null,
     },
     horses: entries.map((e) => {
       const seen = rows(research.horses ?? []).find((h) => h.horse_number === e.horse_number);

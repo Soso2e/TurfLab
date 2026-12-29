@@ -85,6 +85,7 @@ export function enrichedReference(
     research: {
       source_url: research.source_url!,
       headcount: research.headcount!,
+      ...(research.read_from ? { read_from: research.read_from } : {}),
       weather: condition("weather"),
       going: condition("going"),
       selection_reason: research.selection_reason ?? null,

@@ -36,6 +36,25 @@ export class MemoryRepository implements Repository {
     this.data.set(table, map);
   }
 }
+/** 読み取りだけの処理で、同じ表を何度も読み直さないようにする。書込みを挟む処理には使わない。 */
+export function cachedReads(repo: Repository): Repository {
+  const lists = new Map<Table, Promise<Row[]>>();
+  const single = new Map<string, Promise<Row | undefined>>();
+  return {
+    async list(table) {
+      const found = lists.get(table) ?? repo.list(table);
+      lists.set(table, found);
+      return [...(await found)];
+    },
+    get(table, id) {
+      const key = `${table}:${id}`;
+      const found = single.get(key) ?? repo.get(table, id);
+      single.set(key, found);
+      return found;
+    },
+    put: () => Promise.reject(new Error("読み取り専用です")),
+  };
+}
 export async function get(
   repo: Repository,
   table: Table,

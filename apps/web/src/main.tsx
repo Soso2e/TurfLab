@@ -2552,7 +2552,8 @@ function App() {
                 </Fold>
                 <Fold title="コースと固定入力">
                   {research && <p>調査保存 {time(researchSnapshot?.captured_at)} · 馬場 {String(research.going ?? "未確認")} ·{" "}
-                    <a href={String(research.source_url)} target="_blank" rel="noreferrer">出馬表の出典</a>
+                    <a href={String(research.source_url)} target="_blank" rel="noreferrer">{research.read_from === "search_summary" ? "公式の出馬表（未照合）" : "出馬表の出典"}</a>
+                    {research.read_from === "search_summary" && " · 値は検索結果の要約から読んだもの"}
                   </p>}
                   {research?.history_version && <p>公式成績の出典付き近走 {officialRunCount}件</p>}
                   <CourseSchematic course={obj(detail.course)} />

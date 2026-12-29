@@ -26,6 +26,7 @@ import {
 } from "../../../packages/shared/src/domain";
 import {
   backup,
+  cachedReads,
   restoreEmpty,
   type Backup,
   type Repository,
@@ -217,7 +218,7 @@ export async function route(
     };
   if (method === "GET" && path === "/races")
     return dashboard(
-      repo,
+      cachedReads(repo),
       url.searchParams.get("date") ??
         new Date(Date.parse(now) + 9 * 3600000).toISOString().slice(0, 10),
     );
@@ -242,7 +243,7 @@ export async function route(
     });
   }
   if (method === "GET" && /^\/races\/[^/]+$/.test(path))
-    return detail(repo, decodeURIComponent(path.split("/")[2]));
+    return detail(cachedReads(repo), decodeURIComponent(path.split("/")[2]));
   if (method === "GET" && path === "/stats")
     return {
       purchases: await purchaseStats(repo),

@@ -134,6 +134,7 @@ export function buildRaceDeskPrompt(params: {
     "下の「このレースの資料」だけを使って答え、足りない作業があれば頼みます。この段階ではWeb検索やファイルの読み書きをしない。",
     ...COMMON_RULES,
     "- horses[].runs は新しい順の近走。change_from_last_m は前走からの距離の増減（プラスは距離延長）。corners は通過順で、後ろの数字ほど大きければ失速。",
+    "- race.card_read_from が search_summary なら、出馬表と近走は検索結果の要約から読んだ値で、公式ページとは未照合。近走を根拠にするときは一言添える。",
     "- prediction は今の採用中の予想、revision はこの窓口や予想AIで作り直した最新の予想。result は確定した着順。",
     "",
     "# 頼める作業（要らなければ null）",
@@ -184,7 +185,7 @@ export function buildRaceResearchPrompt(params: {
     `調べること: ${topic}`,
     "- 調べる対象は、このレースの馬・騎手・コース・馬場だけ。同じ名前の別の馬と取り違えないよう、馬名と過去走の日付や場を下の資料と照らし合わせる。",
     "- 地方競馬は keiba.go.jp、中央競馬は jra.go.jp の公式情報を優先する。個人の予想や感想は、事実ではなく意見として書く。",
-    "- 実際に開いて確かめたページだけを sources に入れる。見つからなければ、見つからなかったと答える。",
+    "- 実際に開いて確かめたページだけを sources に入れる。検索結果の要約だけで確かめたときは、出どころのサイト名を summary_sites に入れる。見つからなければ、見つからなかったと答える。",
     ...COMMON_RULES,
     "",
     "# このレースの資料",
@@ -196,7 +197,7 @@ export function buildRaceResearchPrompt(params: {
     "# 今回の本人の発言",
     question,
     "",
-    '次のJSONだけを返す: {"reply":"回答","sources":[{"title":"ページ名","url":"https://..."}]}',
+    '次のJSONだけを返す: {"reply":"回答","sources":[{"title":"ページ名","url":"https://..."}],"summary_sites":["サイト名"]}',
   ].join("\n");
 }
 
@@ -210,6 +211,12 @@ export function parseSources(value: unknown): RaceDeskSource[] {
       return [{ title: text((v as Row).title, 80) ?? url.hostname, url: url.href }];
     } catch { return []; }
   }).slice(0, 5);
+}
+
+/** ページを開かず検索結果の要約で答えたときの出どころ。 */
+export function parseSummarySites(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.flatMap((v) => text(v, 40) ?? []))].slice(0, 5);
 }
 
 const n = (v: unknown) => rows(Array.isArray(v) ? v : []).length;
