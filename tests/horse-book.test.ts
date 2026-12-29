@@ -78,6 +78,17 @@ describe("horse book API", () => {
     }
     await expect(route(repo, req("/horse-book/none"), NOW)).rejects.toThrow("参照がありません");
   });
+  it("drops a race from the next races once it has started or has a result", async () => {
+    const repo = await seed();
+    const next = async (now: string) => [
+      ((await route(repo, req("/horse-book"), now)) as { horses: Row[] }).horses.find((h) => h.horse_name === "カクウイチ")!.next,
+      ((await route(repo, req("/horse-book/a1"), now)) as Row).next,
+    ];
+    expect(await next("2026-11-23T06:59:00Z")).toMatchObject([{ race_id: "next" }, [{ race_id: "next" }]]);
+    expect(await next("2026-11-23T07:00:00Z")).toEqual([null, []]);
+    await repo.put("race_results", { ...meta, result_id: "r", race_id: "next", revision: 1, official_status: "official", finish_order_json: [4] });
+    expect(await next("2026-11-23T06:59:00Z")).toEqual([null, []]);
+  });
   it("keeps same-named horses with different birth dates apart", async () => {
     const repo = await seed();
     await repo.put("horses", { ...meta, horse_id: "a1", horse_name: "カクウイチ", birth_date: "2020-03-01" });

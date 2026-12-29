@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  boardSummary, checkFetchedRace, formScore, parseFrontDeskAnswer, parseFrontDeskIntent, raceMetrics, FRONT_DESK_MAX_FETCH_PER_DAY,
+  boardSummary, checkFetchedRace, fillMissingForm, formScore, parseFrontDeskAnswer, parseFrontDeskIntent, raceMetrics, FRONT_DESK_MAX_FETCH_PER_DAY,
   type FrontDeskBoard,
 } from "../packages/shared/src/front-desk";
 import { MemoryRepository } from "../packages/shared/src/repository";
@@ -150,6 +150,59 @@ describe("取得", () => {
     rows(rows(rows(bad.races)[0]!.horses)[0]!.recent_runs)[0]!.date_jst = DAY;
     expect(rows(rows(checkFetchedRace(bad, target, DAY, NOW).horses)[0]!.recent_runs)).toHaveLength(2);
     expect(() => checkFetchedRace({ races: [], limitations: ["本日は開催なし"] }, target, DAY, NOW)).toThrow("本日は開催なし");
+  });
+
+  /** 8頭中4頭の近走が欠けた出馬表。1〜3番は頭数、4番は近走そのものが無い。 */
+  function gappy() {
+    const raw = sheet("高知", "31", 11);
+    const horses = rows(rows(raw.races)[0]!.horses);
+    for (const h of horses.slice(0, 3)) for (const r of rows(h.recent_runs)) r.field_size = null;
+    horses[3]!.recent_runs = [];
+    return raw;
+  }
+  const isRefill = (prompt: string) => prompt.includes("読み直す");
+
+  it("近走を読み落とした馬だけを1回読み直し、点数を出す", async () => {
+    const prompts: string[] = [];
+    const t = await setup((prompt) => {
+      prompts.push(prompt);
+      return isRefill(prompt) ? { horses: rows(rows(sheet("高知", "31", 11).races)[0]!.horses) } : gappy();
+    });
+    await t.say("高知の11Rを取ってきて");
+    expect(await t.run()).toMatchObject({ status: "completed" });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("テスト高知11ノ4");
+    expect(prompts[1]).not.toContain("テスト高知11ノ5");
+    expect(rows(obj((await t.api("/front-desk")).board).races)[0]).toMatchObject({ basis: "form", unavailable_reason: null });
+  });
+
+  it("読み直しに失敗しても、最初の出馬表は登録する", async () => {
+    const t = await setup((prompt) => { if (isRefill(prompt)) throw new Error("GEMINI_EXIT_FAILED"); return gappy(); });
+    await t.say("高知の11Rを取ってきて");
+    expect(await t.run()).toMatchObject({ status: "completed" });
+    expect(t.last(await t.api("/front-desk"))).toContain("8頭中4頭");
+  });
+
+  it("発走が近ければ読み直さない", async () => {
+    const t = await setup(() => gappy());
+    t.clock.now = "2026-12-29T11:50:00.000Z";
+    await t.say("高知の11Rを取ってきて");
+    expect(await t.run()).toMatchObject({ status: "completed" });
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("読み直しは欠けだけを埋め、食い違う走と別の馬は使わない", () => {
+    const race = checkFetchedRace(gappy(), { track: "高知", race_no: 11 }, DAY, NOW);
+    const run = (over: Row) => ({ date_jst: "2026-12-01", track: "高知", distance_m: 1400, going: "良", finish: 1, corners: [2], field_size: 9, carried_weight_kg: 55, ...over });
+    const filled = rows(fillMissingForm(race, { horses: [
+      { horse_number: 1, horse_name: "テスト高知11ノ1", recent_runs: [run({}), run({ date_jst: "2026-12-02", finish: 5 }), run({ date_jst: "2026-12-03", distance_m: 1600 })] },
+      { horse_number: 2, horse_name: "別の馬", recent_runs: [run({ finish: 3 })] },
+      { horse_number: 5, horse_name: "テスト高知11ノ5", recent_runs: [run({ finish: 6, field_size: 12 })] },
+    ] }, DAY).horses);
+    const sizes = (h: Row) => Object.fromEntries(rows(h.recent_runs).map((r) => [String(r.date_jst), r.field_size]));
+    expect(sizes(filled[0]!)).toEqual({ "2026-12-01": 9, "2026-12-02": null, "2026-12-03": null });
+    expect(rows(filled[0]!.recent_runs).find((r) => r.date_jst === "2026-12-01")).toMatchObject({ finish: 1, corners: [1] });
+    expect(filled.slice(1)).toEqual(rows(race.horses).slice(1));
   });
 
   it("1日の上限を超えた依頼と、同じ依頼の重複を受け付けない", async () => {
