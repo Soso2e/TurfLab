@@ -1,0 +1,39 @@
+.fd { display: grid; gap: 14px; }
+.fd .panel, .fd .alert { margin: 0; }
+.fd h2 { margin-bottom: 10px; }
+.fd-muted { color: #5c6d64; font-size: 13px; }
+.fd-tops { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.fd-top > button { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; width: 100%; margin-bottom: 8px; text-align: left; }
+.fd-top strong { font-size: 20px; }
+.fd-top button > span:not(.fd-point), .fd-top button > small { grid-column: 1 / -1; }
+.fd-point { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; color: #1b6a4c; }
+.fd-log { display: grid; align-content: start; gap: 10px; max-height: 420px; overflow-y: auto; overscroll-behavior: contain; }
+.fd-msg { max-width: 88%; padding: 10px 14px; border-radius: 10px; background: #eef2ea; justify-self: start; }
+.fd-msg.user { justify-self: end; background: #22533f; color: #fff; }
+.fd-msg.error { background: #fcf1ec; color: #96503d; }
+.fd-msg p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.fd-msg small { opacity: 0.8; }
+.fd-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.fd-working { color: #7a5000; font-size: 13px; }
+.fd-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.fd-quick button, .fd-links button { min-height: 44px; font-size: 13px; }
+.fd-form { display: flex; gap: 8px; }
+.fd-form input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #cbd6cd; border-radius: 6px; font-size: 16px; }
+.fd-form button { min-height: 44px; white-space: nowrap; }
+.fd-fetch { display: grid; gap: 10px; }
+.fd-fetch h2 { margin: 0; }
+.fd-fetch label { display: grid; gap: 4px; font-size: 13px; }
+.fd-fetch select { min-height: 44px; padding: 0 10px; border: 1px solid #cbd6cd; border-radius: 6px; background: #fff; font-size: 16px; }
+.fd-numbers { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.fd-numbers button { min-height: 44px; padding: 0 4px; white-space: nowrap; }
+.fd-numbers button[aria-pressed="true"] { background: #22533f; color: #fff; }
+.fd-races { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.fd-races button { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; width: 100%; min-height: 44px; text-align: left; }
+.fd-values { font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .fd .page-heading { margin-bottom: 0; }
+  .fd-tops { grid-template-columns: minmax(0, 1fr); }
+  .fd-log { max-height: 34vh; }
+  .fd-quick { gap: 6px; }
+  .fd-quick button { padding: 0 9px; font-size: 12px; }
+}

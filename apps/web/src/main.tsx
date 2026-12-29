@@ -35,6 +35,7 @@ import {
   IconArrowRight,
   IconZap,
   IconSearch,
+  IconDesk,
 } from "./Icons";
 import { RubberDock } from "./RubberDock";
 import {
@@ -53,6 +54,7 @@ import {
 // 単独の画面でだけ使う大きな部品は、その画面を開いたときに読み込む
 const BoatRaceApp = lazy(() => import("./BoatRaceApp").then((module) => ({ default: module.BoatRaceApp })));
 const DatabaseExplorer = lazy(() => import("./DatabaseExplorer").then((module) => ({ default: module.DatabaseExplorer })));
+const FrontDeskPanel = lazy(() => import("./FrontDeskPanel").then((module) => ({ default: module.FrontDeskPanel })));
 const KeibaPracticePortal = lazy(() => import("./KeibaPracticePortal").then((module) => ({ default: module.KeibaPracticePortal })));
 const MARK_RANK_MAP: Record<string, number> = {
   "◎": 1,
@@ -1561,6 +1563,7 @@ function App() {
   const dockActiveId = tab === "detail" ? "today" : tab;
   const dockItems = [
     { id: "today", title: "レース", icon: IconRace },
+    { id: "desk", title: "窓口", icon: IconDesk },
     { id: "horses", title: "馬図鑑", icon: IconSearch },
     { id: "practice", title: "練習", icon: IconZap },
     { id: "racestats", title: "統計", icon: IconTable },
@@ -3341,6 +3344,11 @@ function App() {
             {tab === "practice" && (
               <Suspense fallback={<p role="status">答え合わせ学習ポータルを読み込み中</p>}>
                 <KeibaPracticePortal token={token} />
+              </Suspense>
+            )}
+            {tab === "desk" && (
+              <Suspense fallback={<p role="status">総合窓口を読み込み中</p>}>
+                <FrontDeskPanel api={api} onOpenRace={(id) => void openRace(id)} />
               </Suspense>
             )}
             {tab === "horses" && (
