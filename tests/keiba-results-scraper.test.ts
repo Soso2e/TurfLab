@@ -222,4 +222,38 @@ describe("NAR全レース結果スクレイパー", () => {
       last3f: 41.5,
     });
   });
+
+  it("同じ枠の2頭目（枠番のマスがない行）も読み、斤量とJRAの過去走を取り違えない", () => {
+    const horse = (draw: string, number: number, name: string, weight: string, run: string) => `
+      <tr class="tBorder">${draw}
+        <td rowspan="5" class="horseNum">${number}</td>
+        <td colspan="3"><a class="horseName">${name}</a></td>
+        <td colspan="1"><a class="jockeyName">騎手${name}<span class="jockeyarea">（笠松）</span></a></td>
+        <td class="odds_weight" rowspan="2"><span>6.4</span><br>(2人気)</td>
+        <td rowspan="5" class="result rBorder"><table class="arrival noBorder"><tr><td>全 1-2-3-4</td></tr></table></td>
+        <td><div class="raceInfo"><span class="pastRank">1</span> ${run}</div></td>
+      </tr>
+      <tr><td class="noBorder"><span>牡7</span></td><td class="noBorder">鹿毛</td><td>03.25生</td><td>${weight}</td><td>前走</td></tr>
+      <tr><td colspan="3">父</td><td colspan="1"><a>調教師${name}（笠松）</a></td><td rowspan="2" class="odds_weight"></td><td>1人 528</td></tr>
+      <tr><td colspan="3">母</td><td colspan="1">馬主</td><td>1:45.3 8-8-6-4 39.8</td></tr>
+      <tr><td colspan="3">（母の父）</td><td colspan="1">牧場</td><td class="info"></td><td>0.0 相手馬</td></tr>`;
+    const nar = "26.12.03 稍重 10頭<br>笠松 右1580 9番";
+    const deba = parseNarDebaTable(`<table>
+      ${horse('<td rowspan="5" class="courseNum course_06">6</td>', 6, "馬A", "57.0 3-1-0-5", nar)}
+      ${horse('<td rowspan="10" class="courseNum course_07">7</td>', 7, "馬B", "▲53.0 0-0-0-1", nar)}
+      ${horse("", 8, "馬C", "◇ 55.0 1-0-0-0", "26.07.05 良 16頭<br>Ｊ中京 芝左1600 3番")}
+      ${horse('<td rowspan="5" class="courseNum course_08">8</td>', 9, "馬D", "56.5", "26.11.20 良 12頭<br>大井ナ 右1200 5番")}
+    </table>`);
+    expect(deba.horses.map((h) => [h.draw_number, h.horse_number, h.horse_name, h.weight_kg])).toEqual([
+      [6, 6, "馬A", 57], [7, 7, "馬B", 53], [7, 8, "馬C", 55], [8, 9, "馬D", 56.5],
+    ]);
+    expect(deba.horses[2]).toMatchObject({
+      jockey: "騎手馬C", trainer: "調教師馬C", win_odds: 6.4, popularity: 2, total_record: "1-2-3-4",
+    });
+    expect(deba.horses[1].prior_runs[0]).toMatchObject({
+      track: "笠松", surface: "ダート", distanceM: 1580, fieldSize: 10, finish: 1, corners: [8, 8, 6, 4], last3f: 39.8,
+    });
+    expect(deba.horses[2].prior_runs[0]).toMatchObject({ track: "中京", surface: "芝", distanceM: 1600, fieldSize: 16 });
+    expect(deba.horses[3].prior_runs[0]).toMatchObject({ track: "大井", surface: "ダート", distanceM: 1200 });
+  });
 });
