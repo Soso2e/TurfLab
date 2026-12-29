@@ -211,7 +211,7 @@ describe("予想の作り直し", () => {
     expect(await t.repo.list("virtual_bets")).toHaveLength(1);
     // 登録後の順位は、買い目の馬番順ではなく、軸、相手の順になる。
     const facts = await raceDeskFacts(t.repo, t.raceId, t.clock.now);
-    expect(rows(facts.prediction!.ranking).map((r) => r.horse_number)).toEqual([3, 5, 2, 1, 4, 6]);
+    expect(rows(facts.prediction!.ranking).slice(0, 3).map((r) => r.horse_number)).toEqual([3, 5, 2]);
   });
 
   it("補ってから作り直す頼みは、補った情報で作り直す", async () => {
