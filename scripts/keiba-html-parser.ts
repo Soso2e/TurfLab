@@ -57,18 +57,19 @@ export function parseKeibaMarkTable(
     if (!Number.isFinite(horseNum)) continue;
 
     const posNum = parseInt(posStr, 10);
+    const statusText = `${posStr} ${(/<td class="l"[^>]*>([\s\S]*?)<\/td>/i.exec(rowHtml)?.[1] ?? "").replace(/<[^>]+>/g, "").trim()}`;
     if (Number.isFinite(posNum) && posNum > 0) {
       entry_status_json[String(horseNum)] = "finished";
       const group = finishMap.get(posNum) ?? [];
       group.push(horseNum);
       finishMap.set(posNum, group);
-    } else if (posStr.includes("取消")) {
+    } else if (statusText.includes("取消")) {
       entry_status_json[String(horseNum)] = "scratched";
-    } else if (posStr.includes("除外")) {
+    } else if (statusText.includes("除外")) {
       entry_status_json[String(horseNum)] = "scratched";
-    } else if (posStr.includes("中止")) {
+    } else if (statusText.includes("中止")) {
       entry_status_json[String(horseNum)] = "dnf";
-    } else if (posStr.includes("失格")) {
+    } else if (statusText.includes("失格")) {
       entry_status_json[String(horseNum)] = "disqualified";
     }
   }
