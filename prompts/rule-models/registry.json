@@ -1,0 +1,35 @@
+{
+  "schema_version": "rule-model-registry-v1",
+  "events": [
+    {
+      "seq": 1,
+      "at": "2026-12-29T07:50:00.000Z",
+      "model_id": "kochi",
+      "version": "v0.1",
+      "from": null,
+      "to": "testing",
+      "reason": "管理者が2026-12-28に検証中での登録を承認。通常予想には使わない",
+      "manifest_sha256": "2211fa8967dbb487c37a0c45e5a145ee27fa3a2439e436c0e2f53e77c4ba4972"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-29T07:50:00.000Z",
+      "model_id": "kasamatsu",
+      "version": "v0.1",
+      "from": null,
+      "to": "testing",
+      "reason": "管理者が2026-12-28に検証中での登録を承認。通常予想には使わない",
+      "manifest_sha256": "c8c4e1ebbd1b8945b0845b22f1c9b8ed74c1de59dfeb15756712d597b95d22d2"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-29T07:50:00.000Z",
+      "model_id": "common-lessons",
+      "version": "v0.1",
+      "from": null,
+      "to": "hypothesis",
+      "reason": "保存だけ。リポジトリ版の共通ルールを基準にするため、差分を仮説として残す",
+      "manifest_sha256": "e16996f1a60ecfae7e25bc717a32b4fd775cf54bf6e239438e017a83a35ec04f"
+    }
+  ]
+}

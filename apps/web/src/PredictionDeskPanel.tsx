@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RuleTrialPanel } from "./RuleTrialPanel";
 import type { Row } from "../../../packages/shared/src/domain";
 import {
   PREDICTION_TICKET_LABELS,
@@ -157,7 +158,7 @@ export function buildRaceInputFromDetail(
   const track = asStr(race.track) ?? "未確認競馬場";
   const raceNoRaw = Number(race.race_no ?? race.race_number ?? 1);
   const raceNo = Number.isInteger(raceNoRaw) && raceNoRaw >= 1 && raceNoRaw <= 12 ? raceNoRaw : 1;
-  const raceName = asStr(race.race_name) ?? `${track}${raceNo}R`;
+  const raceName = asStr(race.race_name ?? race.name) ?? `${track}${raceNo}R`;
   const dateJst =
     asStr(race.race_date_jst) ??
     asStr(race.date_jst) ??
@@ -258,8 +259,12 @@ export function buildRaceInputFromDetail(
     };
   });
 
-  const going = asStr(race.going ?? race.track_condition);
-  const weather = asStr(race.weather);
+  // 馬場・天候は発走前のスナップショットにある。新しい順に、値のあるものを使う。
+  const observed = asRows(detail.snapshots)
+    .filter((s) => Date.parse(asStr(s.captured_at) ?? "") <= Date.parse(scheduledStartAtJst))
+    .sort((a, b) => Date.parse(String(b.captured_at)) - Date.parse(String(a.captured_at)));
+  const going = asStr(race.going ?? race.track_condition) ?? asStr(observed.find((s) => asStr(s.going))?.going);
+  const weather = asStr(race.weather) ?? asStr(observed.find((s) => asStr(s.weather))?.weather);
   const trends = asStr(race.trends ?? race.track_bias);
   const paceNote = asStr(race.pace_note);
   const isFinalRace =
@@ -1444,6 +1449,14 @@ export function PredictionDeskPanel({
           />
         </section>
       )}
+
+      <RuleTrialPanel
+        raceInput={raceInput}
+        raceKey={raceKey}
+        api={api}
+        active={active}
+        refreshKey={session?.latest_job ? `${session.latest_job.job_id}:${session.latest_job.status}` : ""}
+      />
 
       {/* 語り合えるチャット UI */}
       <section className="panel">

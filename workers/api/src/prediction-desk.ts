@@ -16,6 +16,7 @@ import {
   summarizePredictionOutput,
   toManualRecordPayload,
   toManualResultReviewMetadata,
+  type AppliedRuleModel,
   type PredictionChecklistResult,
   type PredictionDeskChatMessage,
   type PredictionDeskComparisonSummary,
@@ -29,7 +30,15 @@ import {
 } from "../../../packages/shared/src/prediction-desk";
 import { DomainError, type Row } from "../../../packages/shared/src/domain";
 import type { Repository } from "../../../packages/shared/src/repository";
+import { normalizeTrackName } from "../../../packages/shared/src/course-catalog";
+import {
+  RULE_MODEL_REGISTRY,
+  selectRuleModels,
+  type RuleModelRegistry,
+  type RuleModelSelection,
+} from "../../../packages/shared/src/rule-models";
 import { recordManualFlow } from "./manual-flow";
+import { RuleTrialStore } from "./rule-trials";
 
 export type PredictionDeskJobStatus =
   | "queued"
@@ -60,6 +69,9 @@ export interface PredictionDeskJob {
   requested_model: string | null;
   selected_model: string | null;
   model_selection_log: string[];
+  /** 適用したルールモデル（AIモデルとは別）。null は共通ルールだけ。旧履歴には無い。 */
+  rule_model?: AppliedRuleModel | null;
+  rule_model_selection?: RuleModelSelection;
   race_input: PredictionDeskRaceInput;
   checklist: PredictionChecklistResult;
   rules_doc_path: string;
@@ -97,6 +109,8 @@ export interface PredictionDeskStorage {
 const STORAGE_KEY_JOBS = "prediction-desk-jobs";
 const STORAGE_KEY_SESSIONS = "prediction-desk-sessions";
 const STORAGE_KEY_RUNNER = "prediction-desk-runner";
+/** 直近100件より古いジョブが消えても再現できるよう、完了時の指示文は別に残す。 */
+const promptStorageKey = (jobId: string) => `prediction-desk-prompt:${jobId}`;
 const MAX_STORED_JOBS = 100;
 const RUNNER_STALE_AFTER_MS = 30_000;
 export const STALE_RUNNING_JOB_MS = 10 * 60 * 1000;
@@ -170,7 +184,14 @@ function safeParseJsonObj(value: unknown): Row {
 }
 
 export class PredictionDeskStore {
-  constructor(private storage: PredictionDeskStorage) {}
+  private readonly trials: RuleTrialStore;
+
+  constructor(
+    private storage: PredictionDeskStorage,
+    private registry: RuleModelRegistry = RULE_MODEL_REGISTRY,
+  ) {
+    this.trials = new RuleTrialStore(storage, registry);
+  }
 
   private async loadJobs(): Promise<PredictionDeskJob[]> {
     const jobs = await this.storage.get<PredictionDeskJob[]>(STORAGE_KEY_JOBS);
@@ -452,7 +473,7 @@ export class PredictionDeskStore {
         const course = courseById.get(asText(r.course_id) ?? "");
         const track = trackById.get(asText(course?.track_id) ?? "");
         const tName = asText(track?.name ?? track?.track_name ?? r.track);
-        return tName === requestedTrack;
+        return normalizeTrackName(tName) === normalizeTrackName(requestedTrack);
       });
     }
     if (!race) {
@@ -473,7 +494,7 @@ export class PredictionDeskStore {
     const raceNoRaw = asFiniteNumber(race.race_no ?? race.race_number) ?? requestedRaceNo ?? 1;
     const raceNo =
       Number.isInteger(raceNoRaw) && raceNoRaw >= 1 && raceNoRaw <= 12 ? raceNoRaw : 1;
-    const raceName = asText(race.race_name) ?? `${trackName}${raceNo}R`;
+    const raceName = asText(race.race_name ?? race.name) ?? `${trackName}${raceNo}R`;
     const rawStart = asText(race.scheduled_start_at ?? race.scheduled_start_at_jst);
     const scheduledStartAtJst =
       rawStart && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(rawStart)
@@ -594,8 +615,17 @@ export class PredictionDeskStore {
     const raceSource = asText(race.source ?? race.source_name);
     const raceSourceUrl = asText(race.source_url);
     const raceRetrievedAt = asText(race.retrieved_at ?? race.captured_at ?? race.updated_at);
-    const going = asText(race.going ?? race.track_condition);
-    const weather = asText(race.weather);
+    // 馬場・天候は発走前に取得したスナップショットにある。新しい順に、値のあるものを使う。
+    const observed = (await repo.list("race_snapshots").catch(() => [] as Row[]))
+      .filter((s) => {
+        const at = Date.parse(asText(s.captured_at) ?? "");
+        return asText(s.race_id) === raceId && at <= Date.parse(now) && !(at > raceStartMs);
+      })
+      .sort((a, b) => Date.parse(String(b.captured_at)) - Date.parse(String(a.captured_at)));
+    const goingSnapshot = observed.find((s) => asText(s.going));
+    const goingInRace = asText(race.going ?? race.track_condition);
+    const going = goingInRace ?? asText(goingSnapshot?.going);
+    const weather = asText(race.weather) ?? asText(observed.find((s) => asText(s.weather))?.weather);
 
     const horses: PredictionDeskHorseInput[] = entries.map((e, idx) => {
       const horseNumber = Number(e.horse_number ?? idx + 1);
@@ -614,7 +644,11 @@ export class PredictionDeskStore {
       // 近走（performances から直近3走を取得）
       const horseRuns = horseId
         ? allPerformances
-            .filter((p) => asText(p.horse_id) === horseId)
+            .filter((p) => {
+              // 当日以降の成績（このレース自身の結果を含む）は渡さない。
+              const runDate = asText(p.run_date_jst ?? p.race_date_jst);
+              return asText(p.horse_id) === horseId && !(runDate && runDate >= raceDateJst);
+            })
             .sort((a, b) => {
               const ta = Date.parse(asText(a.run_date_jst ?? a.race_date_jst) ?? "") || 0;
               const tb = Date.parse(asText(b.run_date_jst ?? b.race_date_jst) ?? "") || 0;
@@ -740,8 +774,8 @@ export class PredictionDeskStore {
         key: "going",
         label: "馬場・天候",
         status: going && weather ? "ok" : going || weather ? "partial" : "missing",
-        source: raceSource,
-        retrieved_at: raceRetrievedAt,
+        source: goingInRace || !goingSnapshot ? raceSource : asText(goingSnapshot.source),
+        retrieved_at: goingInRace || !goingSnapshot ? raceRetrievedAt : asText(goingSnapshot.captured_at),
         detail: `馬場: ${going ?? "未確認"} / 天候: ${weather ?? "未確認"}`,
       },
       {
@@ -853,6 +887,7 @@ export class PredictionDeskStore {
       race_input: raceInput,
       checklist,
       learning_exclusion_hint: toManualResultReviewMetadata(raceInput),
+      rule_model_selection: selectRuleModels(raceInput, this.registry),
       prompt,
       real_money: false,
       auto_weight_update: false,
@@ -865,6 +900,7 @@ export class PredictionDeskStore {
   ): Promise<PredictionDeskJob> {
     const raceInput = normalizeRaceInput(input.race_input ?? input.race ?? input);
     const checklist = evaluatePredictionChecklist(raceInput);
+    const selection = selectRuleModels(raceInput, this.registry);
     const rulesMarkdown =
       typeof input.rules_markdown === "string" && input.rules_markdown.trim()
         ? input.rules_markdown
@@ -914,6 +950,8 @@ export class PredictionDeskStore {
           : null,
       selected_model: null,
       model_selection_log: [],
+      rule_model: selection.adopted,
+      rule_model_selection: selection,
       race_input: raceInput,
       checklist,
       rules_doc_path: PREDICTION_RULES_DOC_PATH,
@@ -987,6 +1025,11 @@ export class PredictionDeskStore {
     const latestRevision =
       existingSession.revisions[existingSession.revisions.length - 1] ?? null;
 
+    // 改訂は、もとの予想と同じルールモデルで続ける。初回だけレース条件から選ぶ。
+    const ruleModel = latestRevision
+      ? (latestRevision.rule_model ?? null)
+      : selectRuleModels(raceInput, this.registry).adopted;
+
     const jobId =
       typeof input.job_id === "string" && input.job_id.trim()
         ? input.job_id.trim()
@@ -1053,6 +1096,7 @@ export class PredictionDeskStore {
           : null,
       selected_model: null,
       model_selection_log: [],
+      rule_model: ruleModel,
       race_input: raceInput,
       checklist,
       rules_doc_path: PREDICTION_RULES_DOC_PATH,
@@ -1184,6 +1228,7 @@ export class PredictionDeskStore {
         model: selectedModel,
         predicted_at: now,
         operation_prefix: `${job.job_id}:v${revisionVersion}`,
+        rule_model: job.rule_model ?? null,
       });
 
       const shouldRegister =
@@ -1214,6 +1259,7 @@ export class PredictionDeskStore {
         manual_record_payload: manualPayload,
         manual_record_result: manualResult,
         selected_model: selectedModel,
+        rule_model: job.rule_model ?? null,
         created_at: now,
       };
       session.revisions.push(revision);
@@ -1238,6 +1284,17 @@ export class PredictionDeskStore {
     job.model_selection_log = modelSelectionLog;
     if (typeof input.prompt === "string" && input.prompt.trim()) {
       job.prompt = input.prompt;
+    }
+    if (job.prompt) {
+      await this.storage.put(promptStorageKey(job.job_id), {
+        job_id: job.job_id,
+        race_key: raceKey,
+        revision_version: revisionVersion,
+        rule_model: job.rule_model ?? null,
+        selected_model: selectedModel,
+        prompt: job.prompt,
+        completed_at: now,
+      });
     }
     job.output = parsedOutput;
     job.assistant_reply = reply;
@@ -1333,6 +1390,12 @@ export class PredictionDeskStore {
     const pathname = url.pathname;
     const method = request.method;
     const now = context.now ?? new Date().toISOString();
+    const trialContext = { repo: context.repo, now };
+
+    if (/^\/api\/prediction-desk\/rule-(?:models|trials)(?:\/|$)/.test(pathname)) {
+      const handled = await this.trials.route(request, () => readJsonBody(request), trialContext);
+      if (handled) return handled;
+    }
 
     if (pathname === "/api/prediction-desk/status" && method === "GET") {
       return jsonResponse(await this.status(now));
@@ -1393,7 +1456,10 @@ export class PredictionDeskStore {
     if (pathname === "/api/prediction-desk/batch" && method === "POST") {
       const input = await readJsonBody(request);
       const batch = await this.createBatchJobs(input, now);
-      return jsonResponse(batch, 201);
+      return jsonResponse(
+        { ...batch, rule_trial: await this.trials.tryEnroll(input.race_input ?? input.race ?? input, trialContext) },
+        201,
+      );
     }
 
     if (pathname === "/api/prediction-desk/preview" && method === "POST") {
@@ -1409,7 +1475,10 @@ export class PredictionDeskStore {
     if (pathname === "/api/prediction-desk/jobs" && method === "POST") {
       const input = await readJsonBody(request);
       const job = await this.createJob(input, now);
-      return jsonResponse(job, 201);
+      return jsonResponse(
+        { ...job, rule_trial: await this.trials.tryEnroll(job.race_input, trialContext) },
+        201,
+      );
     }
 
     if (pathname === "/api/prediction-desk/jobs/claim" && method === "POST") {
@@ -1419,7 +1488,16 @@ export class PredictionDeskStore {
           ? input.worker_id.trim()
           : "local-worker";
       const job = await this.claimNext(workerId, now);
-      return jsonResponse({ job });
+      // 比較予想は通常予想が無いときだけ、対応しているランナーにだけ渡す。
+      const canRunTrial = Array.isArray(input.capabilities) && input.capabilities.includes("rule_trial");
+      return jsonResponse({ job: job ?? (canRunTrial ? await this.trials.claimNext(now) : null) });
+    }
+
+    const promptMatch = pathname.match(/^\/api\/prediction-desk\/jobs\/([^/]+)\/prompt$/);
+    if (promptMatch && method === "GET") {
+      const saved = await this.storage.get(promptStorageKey(decodeURIComponent(promptMatch[1])));
+      if (!saved) throw new DomainError("保存済みの指示文が見つかりません", 404);
+      return jsonResponse(saved);
     }
 
     const jobMatch = pathname.match(/^\/api\/prediction-desk\/jobs\/([^/]+)$/);

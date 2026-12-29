@@ -9,6 +9,16 @@ const LIMIT = 400;
 const clean = (v: unknown) => typeof v === "string" ? v.slice(0, LIMIT) : "";
 const mark = (v: unknown) => typeof v === "string" && MARKS.has(v) ? v : "不明";
 
+export const FORECAST_BLOCK_PROMPT = `【数値予測（forecast）】オッズ・人気・外部予想・新聞印は一切参照しない。
+forecast:{
+ win_probabilities:[{horse_number,p}], // 全馬・合計1
+ top3_probabilities:[{horse_number,p}], // 全馬・合計約3
+ corner_ranks:[{horse_number,first,last}], // 全馬・1..頭数の順列
+ pace_class:"slow"|"middle"|"high", pace_z:数値|null,
+ reason_categories:[${REASON_CATEGORIES.map((c) => `"${c}"`).join(",")}]
+}
+`;
+
 export const INDEPENDENT_ASSESSMENT_PROMPT = `
 【出力手順と必須JSON項目（independent-ai-v2 / forecast-v1）】
 オッズ・人気・市場期待値を使わず、python_analytics（当日傾向 same_day_analysis・数理事前予想 math_prediction）を土台に、以下の順で自由に再検討して出力する。
@@ -24,15 +34,7 @@ final_marks:[{horse_number,mark,reason}],
 scenario_decision:{main_pace,pace_reason,expected_order:[馬番],counter_scenario},
 ai_bet_decision:"bet"|"skip", ai_bet_reason:文字列, ai_bet_picks:[{ticket_type,selections_json,amount_yen,rationale}]
 印は ◎ ○ ▲ △ ☆ 無印 不明。
-【数値予測（forecast）】オッズ・人気・外部予想・新聞印は一切参照しない。
-forecast:{
- win_probabilities:[{horse_number,p}], // 全馬・合計1
- top3_probabilities:[{horse_number,p}], // 全馬・合計約3
- corner_ranks:[{horse_number,first,last}], // 全馬・1..頭数の順列
- pace_class:"slow"|"middle"|"high", pace_z:数値|null,
- reason_categories:[${REASON_CATEGORIES.map((c) => `"${c}"`).join(",")}]
-}
-`;
+${FORECAST_BLOCK_PROMPT}`;
 
 function normalizeMarks(raw: unknown, valid: Set<number>, withSample = false): Row[] | null {
   const data = Array.isArray(raw) ? rows(raw) : [];
