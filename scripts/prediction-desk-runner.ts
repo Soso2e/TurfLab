@@ -1,3 +1,4 @@
+import { createCoreApi, withHeartbeat } from "./core-api";
 import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -467,22 +468,7 @@ async function runCli(): Promise<void> {
     )?.[1];
     if (!token) throw new Error("API_TOKEN_MISSING");
 
-    const api = async (route: string, body?: unknown) => {
-      const response = await fetch(`${coreOrigin}/api${route}`, {
-        method: body === undefined ? "GET" : "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error",
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) {
-        throw new Error(`CORE_HTTP_${response.status}`);
-      }
-      return (await response.json()) as Record<string, unknown>;
-    };
+    const api = createCoreApi({ origin: coreOrigin, token });
 
     const intervalMs = Math.max(1000, Number(values["interval-ms"] ?? 3000) || 3000);
 
@@ -679,7 +665,9 @@ async function runCli(): Promise<void> {
       );
       try {
         await runWorkerLoop({
-          runOnce,
+          runOnce: () => withHeartbeat(
+            () => api("/prediction-desk/worker/heartbeat", { worker_id: values["worker-id"], busy: true }), runOnce,
+          ),
           heartbeat: async () => {
             const hb = await api("/prediction-desk/worker/heartbeat", {
               worker_id: values["worker-id"],

@@ -296,6 +296,8 @@ export class FrontDeskStore {
     const state = await this.load();
     const job = state.jobs.find((j) => j.job_id === jobId);
     if (!job) throw new DomainError("窓口のジョブが見つかりません", 404);
+    // 返事だけが届かずに送り直された完了は、そのまま受け取る。
+    if (outcome === "complete" && job.status === "completed") return { job };
     requireCondition(job.status === "running", "このジョブは実行中ではありません", 409);
     const board = await this.board(state, context, job.date);
     if (outcome === "fail") {

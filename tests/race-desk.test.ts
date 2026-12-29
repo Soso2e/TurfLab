@@ -132,6 +132,16 @@ describe("質問", () => {
     expect((await t.api(t.url())).web_used).toBe(1);
   });
 
+  it("完了の返事だけが届かず送り直されても、回答は1つだけ残る", async () => {
+    const t = await setup(() => ({ reply: "回答です。" }));
+    await t.say("質問");
+    const { job } = await t.api("/race-desk/jobs/claim", { worker_id: "w" });
+    const done = `/race-desk/jobs/${String(obj(job).job_id)}/complete`;
+    await t.api(done, { reply: "回答です。" });
+    expect(obj((await t.api(done, { reply: "回答です。" })).job).status).toBe("completed");
+    expect(rows((await t.api(t.url())).messages).filter((m) => m.role === "assistant")).toHaveLength(1);
+  });
+
   it("ネットで調べられなくても、理由を返して終わる", async () => {
     const t = await setup((p) => { if (isResearch(p)) throw new Error("GEMINI_TIMEOUT"); return { reply: "調べます。", research: "x" }; });
     await t.say("調べて");

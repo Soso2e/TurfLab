@@ -254,6 +254,8 @@ export class RaceDeskStore {
     const jobs = await this.jobs();
     const job = jobs.find((j) => j.job_id === jobId);
     if (!job) throw new DomainError("レース窓口のジョブが見つかりません", 404);
+    // 返事だけが届かずに送り直された完了は、そのまま受け取る。
+    if (outcome === "complete" && job.status === "completed") return { job };
     requireCondition(job.status === "running", "このジョブは実行中ではありません", 409);
     if (outcome === "stage") {
       requireCondition(input.stage === "research" || input.stage === "fill", "段階が不正です");
