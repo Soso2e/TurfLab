@@ -15,7 +15,9 @@ import {
   canonical,
   DomainError,
   hash,
+  jstDate,
   obj,
+  rows,
   str,
   requireCondition,
   type Json,
@@ -94,6 +96,7 @@ import { emitOperationalEvent } from "../../../packages/shared/src/operational-e
 import { BoatCollector } from "./boatrace-collector";
 import { KeibaPracticeStore } from "./keiba-practice";
 import { PredictionDeskStore } from "./prediction-desk";
+import { FrontDeskStore } from "./front-desk";
 import {
   getTablesMetadata,
   getTableData,
@@ -552,6 +555,7 @@ export class TurfCoordinator {
   private boat: BoatCollector;
   private keibaPractice: KeibaPracticeStore;
   private predictionDesk: PredictionDeskStore;
+  private frontDesk: FrontDeskStore;
   constructor(
     private state: DurableObjectState,
     private env: Env,
@@ -559,6 +563,7 @@ export class TurfCoordinator {
     this.boat = new BoatCollector(state);
     this.keibaPractice = new KeibaPracticeStore(state);
     this.predictionDesk = new PredictionDeskStore(state.storage);
+    this.frontDesk = new FrontDeskStore(state.storage);
   }
   async alarm(): Promise<void> {
     const task = this.queue.then(() => this.boat.alarm());
@@ -609,6 +614,18 @@ export class TurfCoordinator {
             repo: this.underlying(),
             aiCashYen: await this.aiCashYen(),
             now,
+          });
+        }
+        if (/^\/api\/front-desk(?:\/|$)/.test(bridgePath)) {
+          requireCondition(this.env.STORAGE_MODE === "local", "local保存専用です");
+          const now = new Date().toISOString();
+          const saved = await this.state.storage.get<Row>("local-prediction-provisional");
+          return await this.frontDesk.route(request, {
+            repo: this.underlying(),
+            now,
+            provisional: saved?.race_provisional_predictions_date === jstDate(now)
+              ? rows(saved.race_provisional_predictions ?? []) : [],
+            runner: await this.predictionDesk.runnerStatus(now),
           });
         }
         if (bridgePath === "/api/local-predictions/control") {

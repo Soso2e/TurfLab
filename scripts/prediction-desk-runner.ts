@@ -27,6 +27,8 @@ import { assertCoreOrigin, remoteCoreEnabled } from "./core-origin";
 import type { RuleModelRef } from "../packages/shared/src/rule-models";
 import { applyRuleModel } from "./rule-model-files";
 import { runRuleTrialArm, type RuleTrialJob } from "./rule-trial-runner";
+import type { FrontDeskMessage } from "../packages/shared/src/front-desk";
+import { processFrontDeskJob, type FrontDeskJobInput } from "./front-desk-runner";
 
 export interface ModelCandidate {
   provider: "gemini" | "codex";
@@ -104,6 +106,7 @@ export async function invokeWithQuotaFallback(params: {
   prompt: string;
   candidates: ModelCandidate[];
   deps?: PredictionDeskRunnerDeps;
+  webSearch?: boolean;
 }): Promise<{
   raw: Row;
   selected_model: string;
@@ -119,8 +122,8 @@ export async function invokeWithQuotaFallback(params: {
     try {
       const raw =
         candidate.provider === "gemini"
-          ? await geminiRunner(params.directory, params.prompt, candidate.model, false)
-          : await codexRunner(params.directory, params.prompt, candidate.model, false);
+          ? await geminiRunner(params.directory, params.prompt, candidate.model, params.webSearch ?? false)
+          : await codexRunner(params.directory, params.prompt, candidate.model, params.webSearch ?? false);
       log.push(`${candidate.provider}:${candidate.model}:ok`);
       return {
         raw,
@@ -465,7 +468,23 @@ async function runCli(): Promise<void> {
 
     const intervalMs = Math.max(1000, Number(values["interval-ms"] ?? 3000) || 3000);
 
+    // 総合窓口の依頼を1件処理する。窓口側の不調で予想の処理を止めない。
+    const runFrontDesk = async (): Promise<boolean> => {
+      const front = await api("/front-desk/jobs/claim", { worker_id: values["worker-id"] }).catch(() => null);
+      if (!front?.job) return false;
+      const outcome = await processFrontDeskJob(front.job as FrontDeskJobInput, {
+        api: async (route, body) => (await api(route, body)) as Row,
+        exchange: path.join(dataHome, "local-predictions", "exchange"),
+        workDir: path.join(workDir, "front-desk"),
+        history: (front.history ?? []) as FrontDeskMessage[],
+        requestedModel: values.model,
+      });
+      console.log(JSON.stringify(outcome));
+      return true;
+    };
+
     const runOnce = async (): Promise<boolean> => {
+      if (await runFrontDesk()) return true;
       const claimed = await api("/prediction-desk/jobs/claim", {
         worker_id: values["worker-id"],
         capabilities: ["rule_trial"],
