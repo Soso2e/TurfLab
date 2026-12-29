@@ -12,6 +12,7 @@ import {
   normalizeRaceInput,
   parsePredictionDeskChatOutput,
   parsePredictionDeskOutput,
+  usesDistanceRiskHorse,
   toManualRecordPayload,
   type PredictionChecklistResult,
   type PredictionDeskChatMessage,
@@ -186,12 +187,27 @@ export async function runPredictionDeskJob(params: {
     params.requestedModel,
     params.env,
   );
-  const invoked = await invokeWithQuotaFallback({
+  let invoked = await invokeWithQuotaFallback({
     directory: params.workDir,
     prompt,
     candidates,
     deps: params.deps,
   });
+  // 除外馬を選んだときは1回だけ選び直させる。それでも残れば、読み取り側で外して警告を残す。
+  const risky = usesDistanceRiskHorse(invoked.raw, raceInput);
+  if (risky.length > 0) {
+    try {
+      const again = await invokeWithQuotaFallback({
+        directory: path.join(params.workDir, "distance-retry"),
+        prompt: `${prompt}\n\n# 選び直し\n前回の回答は、距離が合わないため除外した${risky.join("・")}番を軸・相手・買い目に使っていました。この馬を使わずに、全体を選び直してください。`,
+        candidates,
+        deps: params.deps,
+      });
+      invoked = { ...again, model_selection_log: [...invoked.model_selection_log, "distance-retry", ...again.model_selection_log] };
+    } catch {
+      invoked.model_selection_log.push("distance-retry:failed");
+    }
+  }
 
   const output = parsePredictionDeskOutput(invoked.raw, raceInput, checklist);
   const manualRecordPayload = toManualRecordPayload(raceInput, output, {

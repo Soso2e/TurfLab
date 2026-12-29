@@ -1,9 +1,10 @@
 // 総合窓口の受付、ジョブ、本日のレース一覧の計算。AIの呼出しはPC側のランナーが行う。
+import { collectPastRuns, conditionScores, FORM_MIN_KNOWN } from "../../../packages/shared/src/past-form";
 import { DomainError, jstDate, obj, requireCondition, str, type Row } from "../../../packages/shared/src/domain";
 import { normalizeTrackName } from "../../../packages/shared/src/course-catalog";
 import type { Repository } from "../../../packages/shared/src/repository";
 import {
-  boardSummary, describeRace, formScore, parseFrontDeskAnswer, parseFrontDeskIntent, raceLabel, raceMetrics, rankRaces, sortScores,
+  boardSummary, describeRace, parseFrontDeskAnswer, parseFrontDeskIntent, raceLabel, raceMetrics, rankRaces, sortScores,
   FRONT_DESK_MAX_FETCH_PER_DAY, FRONT_DESK_MAX_FETCH_PER_MESSAGE, FRONT_DESK_MAX_TEXT, FRONT_DESK_MODEL, FRONT_DESK_TRACKS,
   type BoardRace, type DrawBias, type FrontDeskBoard, type FrontDeskMessage, type HorseScore, type RaceTarget, type ScoreBasis,
 } from "../../../packages/shared/src/front-desk";
@@ -49,6 +50,7 @@ export async function frontDeskBoard(repo: Repository, options: {
     repo.list("races"), repo.list("course_layouts"), repo.list("tracks"), repo.list("race_entries"), repo.list("horses"),
     repo.list("predictions"), repo.list("horse_evaluations"), repo.list("race_snapshots"), repo.list("performances"), repo.list("race_results"),
   ]);
+  const courseById = new Map<unknown, Row>(courses.map((c) => [c.course_id, c]));
   const courseTrack = new Map(courses.map((c) => [c.course_id, c.track_id]));
   const trackName = new Map(tracks.map((t) => [t.track_id, normalizeTrackName(t.name)]));
   const horseName = new Map(horses.map((h) => [h.horse_id, String(h.horse_name ?? "")]));
@@ -85,26 +87,18 @@ export async function frontDeskBoard(repo: Repository, options: {
       });
       if (complete(list)) { basis = "provisional"; scores = list; }
     }
-    // 3. 近走の着順だけの計算。レース当日以降の成績は使わない
+    // 3. 近走からの計算。レース当日以降の成績は使わない
     let reason: string | null = null;
     if (!basis) {
       const snapshot = newest(snapshots.filter((s) => s.race_id === raceId && obj(s.evidence_json ?? {}).research), "captured_at");
       const researched = listOf(obj(obj(snapshot?.evidence_json ?? {}).research ?? {}).horses);
-      let known = 0;
-      const list = active.map((e) => {
-        const byDate = new Map<string, { finish: unknown; field_size: unknown }>();
-        const add = (day: unknown, finish: unknown, field_size: unknown) => {
-          if (typeof day === "string" && day < date && num(finish) !== null && num(field_size) !== null) byDate.set(day, { finish, field_size });
-        };
-        for (const r of listOf(researched.find((h) => h.horse_number === e.horse_number)?.recent_runs)) add(r.date_jst, r.finish, r.field_size);
-        for (const p of runsByHorse.get(e.horse_id) ?? []) add(p.run_date_jst, p.finish_position, p.field_size);
-        const recent = [...byDate].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 5).map(([, r]) => r);
-        const form = formScore(recent);
-        if (form.samples > 0) known++;
-        return { horse_number: Number(e.horse_number), horse_name: name(e), score: form.score };
-      });
-      if (active.length > 0 && known / active.length >= 0.7) { basis = "form"; scores = list; }
-      else reason = active.length ? `近走の着順がある馬が${active.length}頭中${known}頭のため計算していません` : "出走馬が未取得です";
+      const result = conditionScores(active.map((e) => collectPastRuns(
+        date, listOf(researched.find((h) => h.horse_number === e.horse_number)?.recent_runs), runsByHorse.get(e.horse_id) ?? [],
+      )), { date, distance_m: num(courseById.get(race.course_id)?.distance_m) });
+      if (active.length > 0 && result.known / active.length >= FORM_MIN_KNOWN) {
+        basis = result.timed ? "form_timed" : "form";
+        scores = active.map((e, i) => ({ horse_number: Number(e.horse_number), horse_name: name(e), score: result.scores[i]!.score }));
+      } else reason = active.length ? `近走の着順がある馬が${active.length}頭中${result.known}頭のため計算していません` : "出走馬が未取得です";
     }
     const metrics = basis ? raceMetrics(scores) : null;
     if (basis && !metrics) reason = "5頭未満のため計算していません";

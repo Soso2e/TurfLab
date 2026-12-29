@@ -56,7 +56,7 @@ export function buildRefillPrompt(race: Row, horses: Row[], day: string, now: st
 公式出馬表のURL: ${String(obj(race.research).source_url)}
 前回の読み取りで、これらの馬は近走または頭数が抜けていた。過去走の欄には着順・日付・馬場に続けて「12頭」の形で頭数がある。掲載されている全走（最大5走、直近を優先）を読む。
 オッズ・人気は採取しない。読めない値はnull、通過順不明は[]。推測で埋めない。過去走の掲載が無い馬は recent_runs を空にする。
-JSONは {horses:[{horse_number:整数,horse_name,recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは着順,corners:[通過順位の整数],field_size:nullまたは頭数,carried_weight_kg:nullまたは斤量}]}]}。`;
+JSONは {horses:[{horse_number:整数,horse_name,recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは着順,corners:[通過順位の整数],field_size:nullまたは頭数,carried_weight_kg:nullまたは斤量,finish_time_s:nullまたは走破時計の秒数（1:58.3は118.3）,last_3f_s:nullまたは上がり3Fの秒数}]}]}。`;
 }
 
 /** 本人に見せてよい理由だけを通し、内部の例外は分かる言葉へ置き換える。 */

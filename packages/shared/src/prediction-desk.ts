@@ -50,6 +50,8 @@ export interface PredictionDeskHorseInput {
   running_style: string | null;
   experience_note: string | null;
   distance_record: string | null;
+  /** 今回の距離が合わないと判定した理由。該当馬は軸・相手・買い目に入れない。旧データには無い。 */
+  distance_risk?: string | null;
   source: string | null;
   retrieved_at: string | null;
   unconfirmed_fields: string[];
@@ -329,6 +331,7 @@ export function normalizeRaceInput(raw: unknown): PredictionDeskRaceInput {
       running_style: asOptionalText(h.running_style),
       experience_note: asOptionalText(h.experience_note),
       distance_record: asOptionalText(h.distance_record),
+      distance_risk: asOptionalText(h.distance_risk),
       source: asOptionalText(h.source),
       retrieved_at: asOptionalText(h.retrieved_at),
       unconfirmed_fields: unconfirmedFields,
@@ -520,6 +523,34 @@ export function canProposeModelWeightUpdate(params: {
   };
 }
 
+/** 距離が合わない馬の一覧。該当がなければ何も足さない。 */
+function distanceRiskSection(raceInput: PredictionDeskRaceInput, chat = false): string[] {
+  const risky = raceInput.horses.filter((h) => h.distance_risk);
+  if (!risky.length) return [];
+  return [
+    "# 距離が合わない馬（除外）",
+    ...risky.map((h) => `- ${h.horse_number}番 ${h.horse_name}: ${h.distance_risk}`),
+    "この馬は distance_fit を low とし、axis・partners・longshots・bets に入れない。長い距離に出走した経験だけを適性の根拠にしない。" +
+      (chat ? "ユーザーが今回のメッセージでこの馬を入れるよう求めたときだけ、危険を説明したうえで従う。" : ""),
+    "",
+  ];
+}
+
+export function distanceRiskHorses(raceInput: PredictionDeskRaceInput): number[] {
+  return raceInput.horses.filter((h) => h.distance_risk).map((h) => h.horse_number);
+}
+
+/** AIが除外馬を使ったか。使っていれば、呼び出し側で1回だけ選び直させる。 */
+export function usesDistanceRiskHorse(raw: unknown, raceInput: PredictionDeskRaceInput): number[] {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const list = (v: unknown) => (Array.isArray(v) ? v : []) as Record<string, unknown>[];
+  const used = new Set([
+    ...[o.axis, o.partners, o.longshots].flatMap(list).map((p) => Number(p?.horse_number)),
+    ...list(o.bets).flatMap((b) => (Array.isArray(b?.selections) ? b.selections.map(Number) : [])),
+  ]);
+  return distanceRiskHorses(raceInput).filter((n) => used.has(n));
+}
+
 function fmt(value: string | number | null): string {
   if (value === null || value === undefined || value === "") return "未確認";
   return String(value);
@@ -616,6 +647,7 @@ export function buildPredictionDeskPrompt(params: {
     "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     horseRowsWithoutOdds,
     "",
+    ...distanceRiskSection(raceInput),
     ...(oddsFree
       ? []
       : [
@@ -853,6 +885,8 @@ export function parsePredictionDeskOutput(
   raw: unknown,
   raceInput: PredictionDeskRaceInput,
   checklist?: PredictionChecklistResult,
+  /** チャットでは本人が除外馬を入れるよう頼めるため、外さずに警告だけ残す。 */
+  options: { keepDistanceRisk?: boolean } = {},
 ): PredictionDeskOutput {
   const obj = asObj(raw, "AI予想出力");
   const evalChecklist = checklist ?? evaluatePredictionChecklist(raceInput);
@@ -865,13 +899,18 @@ export function parsePredictionDeskOutput(
     ? (patternRaw as PredictionBetPattern)
     : "custom";
 
-  const axis = parsePicks(obj.axis, horseMap, "axis");
+  const violations = usesDistanceRiskHorse(obj, raceInput);
+  const dropped = new Set(options.keepDistanceRisk ? [] : violations);
+  const allowed = (picks: PredictionPick[]) => picks.filter((p) => !dropped.has(p.horse_number));
+  const axis = allowed(parsePicks(obj.axis, horseMap, "axis"));
   if (axis.length === 0) {
-    throw new Error("axis（軸馬）が1頭以上必要です");
+    throw new Error(dropped.size > 0
+      ? `軸が距離の合わない馬（${[...dropped].join(",")}番）だけでした`
+      : "axis（軸馬）が1頭以上必要です");
   }
-  const partners = parsePicks(obj.partners, horseMap, "partners");
-  const longshots = parsePicks(obj.longshots, horseMap, "longshots");
-  const bets = parseBets(obj.bets, horseMap);
+  const partners = allowed(parsePicks(obj.partners, horseMap, "partners"));
+  const longshots = allowed(parsePicks(obj.longshots, horseMap, "longshots"));
+  const bets = parseBets(obj.bets, horseMap).filter((b) => !b.selections.some((n) => dropped.has(n)));
   const assessments = parseHorseAssessments(obj.horse_assessments, horseMap);
   const exclusions = parseCoverageExclusions(obj.coverage_exclusions, horseMap);
 
@@ -911,6 +950,9 @@ export function parsePredictionDeskOutput(
     evalChecklist.is_provisional || missingData.length > 0 || obj.is_provisional === true;
 
   const patternWarnings = [
+    ...violations.map((n) => options.keepDistanceRisk
+      ? `${n}番: 距離が合わない判定の馬を使っています（${horseMap.get(n)!.distance_risk}）`
+      : `${n}番: 距離が合わないため、AIの選んだ軸・相手・買い目から外しました（${horseMap.get(n)!.distance_risk}）`),
     ...validateBetPattern(betPattern, bets),
     ...auditPredictionCoverage({ axis, partners, longshots, bets, assessments, exclusions }),
   ];
@@ -1168,6 +1210,7 @@ export function buildPredictionDeskChatPrompt(params: {
     "--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     horseRowsWithoutOdds,
     "",
+    ...distanceRiskSection(raceInput, true),
     "# 【最後に参照】オッズ一覧",
     "| 馬番 | 馬名 | オッズ | 取得時刻 |",
     "| --- | --- | --- | --- |",
@@ -1213,7 +1256,7 @@ export function parsePredictionDeskChatOutput(
   const hasOutput = obj.output !== null && obj.output !== undefined;
   const revised = obj.revised === true || (obj.revised !== false && hasOutput);
   if (revised && hasOutput) {
-    const output = parsePredictionDeskOutput(obj.output, raceInput, checklist);
+    const output = parsePredictionDeskOutput(obj.output, raceInput, checklist, { keepDistanceRisk: true });
     return { reply, revised: true, output };
   }
   return { reply, revised: false, output: null };

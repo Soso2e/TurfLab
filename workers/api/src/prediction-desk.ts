@@ -29,6 +29,9 @@ import {
   type PredictionDeskSourceSummary,
 } from "../../../packages/shared/src/prediction-desk";
 import { DomainError, type Row } from "../../../packages/shared/src/domain";
+import {
+  collectPastRuns, conditionScores, FORM_MIN_KNOWN, INDEX_NOTE, PAST_FORM_VERSION, pastFormFields, supportsIndex,
+} from "../../../packages/shared/src/past-form";
 import type { Repository } from "../../../packages/shared/src/repository";
 import { normalizeTrackName } from "../../../packages/shared/src/course-catalog";
 import {
@@ -165,6 +168,9 @@ function asFiniteNumber(value: unknown): number | null {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
+
+const asList = (value: unknown): Row[] =>
+  Array.isArray(value) ? value.filter((v): v is Row => !!v && typeof v === "object" && !Array.isArray(v)) : [];
 
 function safeParseJsonObj(value: unknown): Row {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -627,6 +633,23 @@ export class PredictionDeskStore {
     const going = goingInRace ?? asText(goingSnapshot?.going);
     const weather = asText(race.weather) ?? asText(observed.find((s) => asText(s.weather))?.weather);
 
+    const raceDistance = asFiniteNumber(course?.distance_m ?? race.distance_m);
+    const researchSnapshot = observed.find((s) => safeParseJsonObj(s.evidence_json).research);
+    const researched = safeParseJsonObj(safeParseJsonObj(researchSnapshot?.evidence_json).research).horses;
+    const runsByEntry = entries.map((e) => collectPastRuns(
+      raceDateJst,
+      asList(asList(researched).find((h) => Number(h.horse_number) === Number(e.horse_number))?.recent_runs),
+      allPerformances.filter((p) => asText(p.horse_id) !== null && asText(p.horse_id) === asText(e.horse_id)),
+    ));
+    // 指数は全頭で同じ計算のものだけを使う。種類の違う点数を混ぜない。
+    const given = entries.map((e) => asFiniteNumber(e.index_score ?? e.index) ?? evalScoreByHorse.get(Number(e.horse_number))?.score ?? null);
+    const conditions = conditionScores(runsByEntry, { date: raceDateJst, distance_m: raceDistance });
+    const computed = supportsIndex(trackName) && !given.some((v) => v !== null) && entries.length > 0 && conditions.known / entries.length >= FORM_MIN_KNOWN ? conditions : null;
+    if (computed) {
+      indexSource = PAST_FORM_VERSION;
+      indexRetrievedAt = asText(researchSnapshot?.captured_at);
+    }
+
     const horses: PredictionDeskHorseInput[] = entries.map((e, idx) => {
       const horseNumber = Number(e.horse_number ?? idx + 1);
       const horseId = asText(e.horse_id);
@@ -641,42 +664,19 @@ export class PredictionDeskStore {
       const drawNumber = asFiniteNumber(e.draw_number ?? e.gate_number ?? e.post_position);
       const weightKg = asFiniteNumber(e.weight_kg ?? e.carried_weight_kg);
 
-      // 近走（performances から直近3走を取得）
-      const horseRuns = horseId
-        ? allPerformances
-            .filter((p) => {
-              // 当日以降の成績（このレース自身の結果を含む）は渡さない。
-              const runDate = asText(p.run_date_jst ?? p.race_date_jst);
-              return asText(p.horse_id) === horseId && !(runDate && runDate >= raceDateJst);
-            })
-            .sort((a, b) => {
-              const ta = Date.parse(asText(a.run_date_jst ?? a.race_date_jst) ?? "") || 0;
-              const tb = Date.parse(asText(b.run_date_jst ?? b.race_date_jst) ?? "") || 0;
-              return tb - ta;
-            })
-            .slice(0, 3)
-        : [];
-      const recentRuns =
-        asText(e.recent_runs) ??
-        (horseRuns.length > 0
-          ? horseRuns
-              .map((r) => {
-                const finish = r.finish_position ?? r.rank ?? "?";
-                const dist = r.distance_m ? `${r.distance_m}m` : "";
-                const rTrack = asText(r.track_name ?? r.track) ?? "";
-                return `${rTrack}${dist} ${finish}着`.trim();
-              })
-              .join(" / ")
-          : null);
+      // 発走前の調査で読んだ近走と、保存済みの成績を合わせる。当日以降の成績は渡さない。
+      const runs = runsByEntry[idx]!;
+      const form = pastFormFields(runs, { track: trackName, distance_m: raceDistance, going });
+      const recentRuns = asText(e.recent_runs) ?? form.recent_runs;
 
       const evInfo = evalScoreByHorse.get(horseNumber);
       const indexScore =
-        asFiniteNumber(e.index_score ?? e.index) ?? evInfo?.score ?? null;
+        computed ? (computed.scores[idx]!.known ? computed.scores[idx]!.score : null) : given[idx]!;
       const runningStyle =
-        asText(e.running_style) ?? evInfo?.position ?? null;
-      const aptitude = asText(e.aptitude);
+        asText(e.running_style) ?? evInfo?.position ?? form.running_style;
+      const aptitude = asText(e.aptitude) ?? form.aptitude;
       const experienceNote = asText(e.experience_note);
-      const distanceRecord = asText(e.distance_record);
+      const distanceRecord = asText(e.distance_record) ?? form.distance_record;
 
       const oddsInfo = latestOddsByHorse.get(horseNumber);
       const odds = asFiniteNumber(e.odds ?? e.win_odds) ?? oddsInfo?.odds ?? null;
@@ -701,6 +701,7 @@ export class PredictionDeskStore {
         running_style: runningStyle,
         experience_note: experienceNote,
         distance_record: distanceRecord,
+        distance_risk: form.distance_risk,
         source: asText(e.source) ?? oddsInfo?.source ?? raceSource,
         retrieved_at: oddsInfo?.retrieved_at ?? asText(e.retrieved_at) ?? raceRetrievedAt,
         unconfirmed_fields: unconfirmedFields,
@@ -725,7 +726,7 @@ export class PredictionDeskStore {
       source: raceSource ?? oddsSource ?? trendsSource,
       source_url: raceSourceUrl,
       retrieved_at: raceRetrievedAt ?? oddsRetrievedAt ?? latestTrendAt,
-      unconfirmed_notes: [],
+      unconfirmed_notes: computed ? [INDEX_NOTE] : [],
       horses,
     });
 

@@ -389,7 +389,7 @@ describe("race name and going hand-over", () => {
     const call = client(new PredictionDeskStore(storage()), repo);
     const { race_input } = (await call<{ race_input: PredictionDeskRaceInput }>("/fetch-race-data", { date_jst: "2027-01-10", track: "高知競馬場", race_no: 12 })).data;
     expect(race_input).toMatchObject({ race_name: "一発逆転 ファイナルレース", is_final_race: true, going: "重", weather: "雨" });
-    expect(race_input.horses[0].recent_runs).toBe("高知1300m 4着");
+    expect(race_input.horses[0].recent_runs).toBe("2027-01-03 高知1300m 4着");
     const built = buildRaceInputFromDetail({ race: tables.races[0], track: tables.tracks[0], course: tables.course_layouts[0], entries: tables.race_entries, snapshots: tables.race_snapshots } as never);
     expect(selectRuleModels(built).testing.map((m) => m.id)).toEqual(["kochi"]);
     expect(built).toMatchObject({ track: "高知", surface: "ダート", distance_m: 1300, race_name: "一発逆転 ファイナルレース", is_final_race: true, going: "重", weather: "雨" });

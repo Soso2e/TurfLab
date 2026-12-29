@@ -14,6 +14,7 @@ import {
   type PredictionDeskRaceInput,
   type PredictionDeskRevision,
 } from "../../../packages/shared/src/prediction-desk";
+import { collectPastRuns, conditionScores, FORM_MIN_KNOWN, INDEX_NOTE, pastFormFields, supportsIndex } from "../../../packages/shared/src/past-form";
 import { PredictionDeskOptimizerSummary } from "./HorseTicketOptimizerPanel";
 
 interface RunnerStatus {
@@ -119,36 +120,6 @@ function formatJstTime(iso: string | null | undefined): string {
   });
 }
 
-/** Stored past runs, newest first. Runs on or after the race date are results the AI must not see;
- * popularity and odds of past runs stay out because odds are only looked at last. */
-export function describeStoredRuns(past: Row[], raceDate: string): string | null {
-  const runs = past
-    .map((r) => ({ r, date: asStr(r.run_date_jst) }))
-    .filter((x): x is { r: Row; date: string } => x.date !== null && x.date < raceDate)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 3)
-    .map(({ r, date }) => {
-      const surface = r.surface === "dirt" ? "ダ" : r.surface === "turf" ? "芝" : "";
-      const course = `${asStr(r.track) ?? ""}${surface}${asNum(r.distance_m) ? `${asNum(r.distance_m)}m` : ""}`;
-      const finish = asNum(r.finish_position);
-      const field = asNum(r.field_size);
-      const time = asNum(r.finish_time_s);
-      const last3f = asNum(r.last_3f_s);
-      const corners = Array.isArray(r.corner_positions_json) ? r.corner_positions_json.join("-") : "";
-      return [
-        date,
-        course,
-        asStr(r.race_class),
-        asStr(r.going),
-        finish !== null ? `${finish}着${field ? `/${field}頭` : ""}` : "着順未確認",
-        time ? `${time.toFixed(1)}秒` : null,
-        last3f ? `上がり${last3f.toFixed(1)}` : null,
-        corners ? `通過${corners}` : null,
-      ].filter(Boolean).join(" ");
-    });
-  return runs.length > 0 ? runs.join(" / ") : null;
-}
-
 export function buildRaceInputFromDetail(
   detail: Row,
   evaluations: Row[] = [],
@@ -198,6 +169,25 @@ export function buildRaceInputFromDetail(
   const sourceUrl = asStr(race.source_url);
   const retrievedAt = asStr(race.retrieved_at ?? race.captured_at ?? race.updated_at);
 
+  // 馬場・天候は発走前のスナップショットにある。新しい順に、値のあるものを使う。
+  const observed = asRows(detail.snapshots)
+    .filter((s) => Date.parse(asStr(s.captured_at) ?? "") <= Date.parse(scheduledStartAtJst))
+    .sort((a, b) => Date.parse(String(b.captured_at)) - Date.parse(String(a.captured_at)));
+  const going = asStr(race.going ?? race.track_condition) ?? asStr(observed.find((s) => asStr(s.going))?.going);
+  const distanceM = asNum(race.distance_m ?? course.distance_m);
+  const runsByEntry = entries.map((e) => collectPastRuns(
+    dateJst,
+    asRows(researchHorses.find((h) => Number(h.horse_number) === Number(e.horse_number))?.recent_runs),
+    asRows(e.past5),
+  ));
+  // 指数は全頭で同じ計算のものだけを使う。種類の違う点数を混ぜない。
+  const given = entries.map((e) => {
+    const ev = evalByHorse.get(Number(e.horse_number));
+    return asNum(e.index_score ?? e.index ?? ev?.total_score ?? ev?.score);
+  });
+  const conditions = conditionScores(runsByEntry, { date: dateJst, distance_m: distanceM });
+  const computed = supportsIndex(track) && !given.some((v) => v !== null) && entries.length > 0 && conditions.known / entries.length >= FORM_MIN_KNOWN ? conditions : null;
+
   const horses: PredictionDeskHorseInput[] = entries.map((e, idx) => {
     const horseNumber = Number(e.horse_number ?? idx + 1);
     const horseName =
@@ -208,28 +198,18 @@ export function buildRaceInputFromDetail(
     const weightKg = asNum(e.weight_kg ?? e.carried_weight_kg);
 
     const rh = researchHorses.find((h) => Number(h.horse_number) === horseNumber);
-    const recentRunsList = asRows(rh?.recent_runs).slice(0, 3);
-    const recentRuns =
-      asStr(e.recent_runs) ??
-      (recentRunsList.length > 0
-        ? recentRunsList
-            .map((r) => {
-              const finish = r.finish_position ?? r.rank ?? "?";
-              const dist = r.distance_m ? `${r.distance_m}m` : "";
-              const trackName = asStr(r.track) ?? "";
-              return `${trackName}${dist} ${finish}着`.trim();
-            })
-            .join(" / ")
-        : describeStoredRuns(asRows(e.past3), dateJst));
+    // 当日以降の成績と、過去走の人気・オッズは渡さない。
+    const form = pastFormFields(runsByEntry[idx]!, { track, distance_m: distanceM, going });
+    const recentRuns = asStr(e.recent_runs) ?? form.recent_runs;
 
     const ev = evalByHorse.get(horseNumber);
     const indexScore =
-      asNum(e.index_score ?? e.index ?? ev?.total_score ?? ev?.score) ?? null;
+      computed ? (computed.scores[idx]!.known ? computed.scores[idx]!.score : null) : given[idx]!;
     const runningStyle =
-      asStr(e.running_style ?? ev?.expected_position ?? rh?.running_style) ?? null;
-    const aptitude = asStr(e.aptitude ?? rh?.aptitude) ?? null;
+      asStr(e.running_style ?? ev?.expected_position ?? rh?.running_style) ?? form.running_style;
+    const aptitude = asStr(e.aptitude ?? rh?.aptitude) ?? form.aptitude;
     const experienceNote = asStr(e.experience_note ?? rh?.experience_note) ?? null;
-    const distanceRecord = asStr(e.distance_record ?? rh?.distance_record) ?? null;
+    const distanceRecord = asStr(e.distance_record ?? rh?.distance_record) ?? form.distance_record;
 
     const oddsInfo = latestOddsMap.get(horseNumber);
     const odds = asNum(e.odds ?? e.win_odds) ?? oddsInfo?.odds ?? null;
@@ -255,17 +235,13 @@ export function buildRaceInputFromDetail(
       running_style: runningStyle,
       experience_note: experienceNote,
       distance_record: distanceRecord,
+      distance_risk: form.distance_risk,
       source: asStr(e.source) ?? source,
       retrieved_at: horseRetrievedAt,
       unconfirmed_fields: unconfirmedFields,
     };
   });
 
-  // 馬場・天候は発走前のスナップショットにある。新しい順に、値のあるものを使う。
-  const observed = asRows(detail.snapshots)
-    .filter((s) => Date.parse(asStr(s.captured_at) ?? "") <= Date.parse(scheduledStartAtJst))
-    .sort((a, b) => Date.parse(String(b.captured_at)) - Date.parse(String(a.captured_at)));
-  const going = asStr(race.going ?? race.track_condition) ?? asStr(observed.find((s) => asStr(s.going))?.going);
   const weather = asStr(race.weather) ?? asStr(observed.find((s) => asStr(s.weather))?.weather);
   const trends = asStr(race.trends ?? race.track_bias);
   const paceNote = asStr(race.pace_note);
@@ -279,7 +255,7 @@ export function buildRaceInputFromDetail(
     race_name: raceName,
     scheduled_start_at_jst: scheduledStartAtJst,
     surface: asStr(race.surface ?? course.surface),
-    distance_m: asNum(race.distance_m ?? course.distance_m),
+    distance_m: distanceM,
     race_class: asStr(race.race_class ?? race.grade),
     is_final_race: isFinalRace,
     going,
@@ -289,7 +265,7 @@ export function buildRaceInputFromDetail(
     source,
     source_url: sourceUrl,
     retrieved_at: retrievedAt,
-    unconfirmed_notes: [],
+    unconfirmed_notes: computed ? [INDEX_NOTE] : [],
     horses,
   };
 }

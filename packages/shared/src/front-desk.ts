@@ -73,13 +73,14 @@ export function parseFrontDeskIntent(raw: string): FrontDeskIntent {
 }
 
 /** 点数の根拠。上ほど優先し、種類の違う点数を同じ順位に混ぜない。 */
-export type ScoreBasis = "formal" | "provisional" | "form";
+export type ScoreBasis = "formal" | "provisional" | "form_timed" | "form";
 export const BASIS_LABELS: Record<ScoreBasis, string> = {
   formal: "確定した予想の総合点",
   provisional: "暫定予想の点数",
-  form: "近走の着順だけで計算した点数",
+  form_timed: "近走の着順・時計・位置取り・距離から計算した点数",
+  form: "近走の着順・位置取り・距離から計算した点数（時計は未確認）",
 };
-const BASIS_ORDER: ScoreBasis[] = ["formal", "provisional", "form"];
+const BASIS_ORDER: ScoreBasis[] = ["formal", "provisional", "form_timed", "form"];
 
 export interface HorseScore {
   horse_number: number;
@@ -138,16 +139,6 @@ export function raceMetrics(scores: HorseScore[]): RaceMetrics | null {
     confidence: round1(s[0]! - s[1]!),
     concentration: round1(mean(s.slice(0, 3)) - mean(s.slice(3))),
   };
-}
-
-/** 近走の相対着順の平均を0〜100点にする。走数が少ない馬は真ん中（50点）へ寄せる。 */
-export function formScore(runs: { finish: unknown; field_size: unknown }[]): { score: number; samples: number } {
-  const relative = runs.flatMap(({ finish, field_size }) =>
-    typeof finish === "number" && typeof field_size === "number" && field_size > 1 && finish >= 1 && finish <= field_size
-      ? [(finish - 1) / (field_size - 1)] : []);
-  const prior = 2;
-  const value = (relative.reduce((s, v) => s + v, 0) + 0.5 * prior) / (relative.length + prior);
-  return { score: round1(100 * (1 - value)), samples: relative.length };
 }
 
 export function rankRaces(races: BoardRace[], metric: keyof RaceMetrics): BoardRace[] {
@@ -223,7 +214,7 @@ export function buildFrontDeskPrompt(params: {
     "- Web検索やファイルの読み書きはしない。資料に無いことは「資料に無い」と言い、推測で埋めない。",
     "- 自信度と偏りの順位はコードが計算済み。confidence_order と concentration_order の順を変えない。",
     "- 自信度=1位と2位の点差。偏り=上位3頭の平均と残りの平均の差（大きいほど上位に集中、小さいほど混戦）。点差は的中率ではない。",
-    "- basis が違うレースの点数を直接比べない。近走だけの点数のときは、その旨を添える。",
+    "- basis が違うレースの点数を直接比べない。近走から計算した点数のときは、その旨と、相手の強さやクラスは入っていないことを添える。",
     "- same_day_draw は同日・同場の確定結果で3着以内だった馬の内枠の数。レース数が少ないときは断定しない。",
     "- オッズ・人気・回収率には触れない。買うことを勧めない。",
     "- 結論を先に、4文以内のふつうの文章で答える。",
@@ -298,6 +289,7 @@ export function checkFetchedRace(raw: Row, target: RaceTarget, day: string, now:
   };
 }
 
+const within = (x: unknown, min: number, max: number) => (typeof x === "number" && x >= min && x <= max ? x : null);
 const positiveInt = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
 
 /** 近走が無い、または着順はあるのに頭数が無い馬。取り直しの対象にする。取消・除外の馬は数えない。 */
@@ -349,6 +341,8 @@ function usableRuns(value: unknown, day: string): Row[] {
       finish: positiveInt(run.finish) ? run.finish : null, corners,
       field_size: positiveInt(run.field_size) ? run.field_size : null,
       carried_weight_kg: typeof run.carried_weight_kg === "number" ? run.carried_weight_kg : null,
+      surface: run.surface === "ダート" || run.surface === "芝" ? run.surface : null,
+      finish_time_s: within(run.finish_time_s, 40, 300), last_3f_s: within(run.last_3f_s, 30, 60),
     }];
   }).slice(0, 5);
 }
