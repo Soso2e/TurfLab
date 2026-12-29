@@ -82,13 +82,16 @@ const notesOf = (g: Group, notes: Map<string, Row[]>) =>
   g.ids.flatMap((id) => notes.get(id) ?? []).sort((a, b) => String(b.noted_at).localeCompare(String(a.noted_at)));
 const tagsOf = (notes: Row[]) => [...new Set(notes.flatMap((n) => (Array.isArray(n.tags_json) ? n.tags_json.map(String) : [])))];
 
-/** Races from today on that a horse is entered in, soonest first. */
+/** Races that a horse is entered in and that have not started, soonest first. */
 async function upcoming(repo: Repository, races: Map<string, RaceInfo>, now: string): Promise<Map<string, Row[]>> {
   const today = jstDate(now);
+  const settled = new Set((await repo.list("race_results")).filter((r) => r.official_status === "official").map((r) => String(r.race_id)));
+  // Without a readable start time only the date can tell.
+  const started = (r: RaceInfo) => Date.parse(String(r.scheduled_start_at ?? "")) <= Date.parse(now) || settled.has(String(r.race_id));
   const out = new Map<string, Row[]>();
   for (const e of await repo.list("race_entries")) {
     const r = races.get(String(e.race_id));
-    if (!r || e.status !== "active" || r.status === "cancelled" || String(r.race_date_jst ?? "") < today) continue;
+    if (!r || e.status !== "active" || r.status === "cancelled" || String(r.race_date_jst ?? "") < today || started(r)) continue;
     out.set(String(e.horse_id), [...(out.get(String(e.horse_id)) ?? []), {
       race_id: r.race_id, date: r.race_date_jst, track: r.track, race_no: r.race_number, name: r.name ?? null,
       surface: r.surface, distance_m: r.distance_m, horse_number: e.horse_number,

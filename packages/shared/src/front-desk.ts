@@ -298,19 +298,56 @@ export function checkFetchedRace(raw: Row, target: RaceTarget, day: string, now:
   };
 }
 
+const positiveInt = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
+
+/** 近走が無い、または着順はあるのに頭数が無い馬。取り直しの対象にする。取消・除外の馬は数えない。 */
+export function horsesMissingForm(race: Row): Row[] {
+  return rows(race.horses).filter((h) => {
+    if (h.status !== undefined && h.status !== "active") return false;
+    const runs = rows(h.recent_runs);
+    return !runs.length || runs.some((r) => !positiveInt(r.field_size));
+  });
+}
+
+/** 取り直した近走で欠けだけを埋める。読めている値は書き換えず、食い違う走は使わない。 */
+export function fillMissingForm(race: Row, raw: Row, day: string): Row {
+  const objects = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object" && !Array.isArray(x)) as Row[] : []);
+  const answered = objects(raw.horses);
+  const wanted = new Set(horsesMissingForm(race));
+  const name = (h: Row) => String(h.horse_name ?? "").normalize("NFKC").replace(/\s+/gu, "");
+  const horses = rows(race.horses).map((horse) => {
+    const found = wanted.has(horse) ? answered.filter((h) => h.horse_number === horse.horse_number && name(h) === name(horse)) : [];
+    if (found.length !== 1) return horse;
+    const byDate = new Map(rows(horse.recent_runs).map((r) => [String(r.date_jst), r]));
+    for (const run of usableRuns(found[0]!.recent_runs, day)) {
+      if (positiveInt(run.finish) && positiveInt(run.field_size) && run.finish > run.field_size) continue;
+      const old = byDate.get(String(run.date_jst));
+      if (!old) { byDate.set(String(run.date_jst), run); continue; }
+      const conflict = Object.keys(run).some((k) => k !== "corners" && k !== "track" && k !== "going" && old[k] != null && run[k] != null && old[k] !== run[k]);
+      if (conflict || (positiveInt(old.finish) && positiveInt(run.field_size) && old.finish > run.field_size)) continue;
+      const corners = emptyList(old.corners) ? run.corners! : old.corners!;
+      byDate.set(String(run.date_jst), {
+        ...Object.fromEntries(Object.entries(run).map(([k, v]) => [k, old[k] ?? v])), corners,
+      });
+    }
+    return { ...horse, recent_runs: [...byDate.values()].sort((a, b) => String(b.date_jst).localeCompare(String(a.date_jst))).slice(0, 5) };
+  });
+  return { ...race, horses };
+}
+const emptyList = (v: unknown) => !Array.isArray(v) || v.length === 0;
+
 function usableRuns(value: unknown, day: string): Row[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((v) => {
     if (!v || typeof v !== "object" || Array.isArray(v)) return [];
     const run = v as Row;
-    const positive = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
-    if (typeof run.date_jst !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(run.date_jst) || run.date_jst >= day || !positive(run.distance_m)) return [];
-    const corners = Array.isArray(run.corners) && run.corners.length <= 4 && run.corners.every(positive) ? run.corners : [];
+    if (typeof run.date_jst !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(run.date_jst) || run.date_jst >= day || !positiveInt(run.distance_m)) return [];
+    const corners = Array.isArray(run.corners) && run.corners.length <= 4 && run.corners.every(positiveInt) ? run.corners : [];
     // 個別の成績表URLはこの段階では確認していないため、確認済みの出典として渡さない。
     return [{
       date_jst: run.date_jst, track: run.track ?? null, distance_m: run.distance_m, going: run.going ?? null,
-      finish: positive(run.finish) ? run.finish : null, corners,
-      field_size: positive(run.field_size) ? run.field_size : null,
+      finish: positiveInt(run.finish) ? run.finish : null, corners,
+      field_size: positiveInt(run.field_size) ? run.field_size : null,
       carried_weight_kg: typeof run.carried_weight_kg === "number" ? run.carried_weight_kg : null,
     }];
   }).slice(0, 5);

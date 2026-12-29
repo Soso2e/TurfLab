@@ -3,4 +3,4 @@ export const RACE_RESEARCH_SCHEMA = `JSONは {races:[],limitations:[]}。各race
 research:{source_url:公式出馬表の完全URL,headcount:掲載全頭数,weather:nullまたは観測値,going:nullまたは観測値,selection_reason,limitations:[]}。
 horseは horse_number,horse_name,jockey,draw_number,weight_kg,status:"active"|"scratched"|"cancelled",jockey_observation:nullまたは出馬表で確認した組合せ実績の短い要約,
 recent_runs:[{date_jst:"YYYY-MM-DD",track,distance_m,going,finish:nullまたは着順,corners:[通過順位の整数],field_size:nullまたは頭数, carried_weight_kg:nullまたは斤量}]。
-近走は公式出馬表の掲載から各馬最大5走（直近を優先）。読めない値はnull、通過順不明は[]。公式個体ID・未知値を創作しない。予想や展開はこの段階で行わない。採点材料が一部欠けても全頭出馬表を保存できる。出馬表を確保できない場合はraces空とlimitationsに理由。`;
+近走は公式出馬表の掲載から各馬最大5走（直近を優先）。過去走の欄には着順・日付・馬場に続けて「12頭」の形で頭数があるので、全頭・全走の着順と頭数を読む。読めない値はnull、通過順不明は[]。公式個体ID・未知値を創作しない。予想や展開はこの段階で行わない。採点材料が一部欠けても全頭出馬表を保存できる。出馬表を確保できない場合はraces空とlimitationsに理由。`;
