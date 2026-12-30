@@ -566,6 +566,8 @@ export function parsePracticeCheckRequest(body: unknown): {
   raceId: string;
   bets: PracticeBetInput[];
   predictor: string | null;
+  /** true なら公式サイトへ追加取得せず、保存済みの結果だけで判定する。 */
+  savedOnly: boolean;
 } {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error("リクエストボディがJSONオブジェクトではありません");
@@ -613,7 +615,7 @@ export function parsePracticeCheckRequest(body: unknown): {
     }
     return { ticketType, combination, amountYen };
   });
-  return { raceId: raw.raceId, bets, predictor };
+  return { raceId: raw.raceId, bets, predictor, savedOnly: raw.savedOnly === true };
 }
 
 function buildWinningCombinations(finishes: { boat: number; position: string }[]) {

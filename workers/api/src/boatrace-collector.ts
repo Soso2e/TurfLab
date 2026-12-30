@@ -27,10 +27,11 @@ import {
   type PracticeBeforeInfoInput, type PracticeBetEvaluation, type PracticeFilterOptions,
   type PracticeHistoryEntry, type PracticeMissReasonTag, type PracticeRacelistInput, type PracticeTicketType,
 } from "../../../packages/shared/src/boatrace-practice";
+import { isChallengeReady, type ChallengeMeta, type ChallengeOdds } from "../../../packages/shared/src/boatrace-challenge";
 import { extractBuilderDay } from "../../../packages/shared/src/boatrace-model-builder";
 import {
   BoatOfficialSource, japanDate, officialUrl, parseAllResultPayouts, parseBeforeInfoDetails, parseOdds,
-  parseMeetingGrades, parseProgram, parseRacelist, parseResult, parseTrifectaFull, parseVenues, type RacelistEntry,
+  parseMeetingGrades, parseOddsStatus, parseProgram, parseRacelist, parseResult, parseTrifectaFull, parseVenues, type RacelistEntry,
 } from "./boatrace-official";
 import {
   BoatOfficialCollection, exhibitionSize, OFFICIAL_BATCH, toBoatExhibition, type Observation,
@@ -47,6 +48,15 @@ const RESULT_DELAY = 15 * MINUTE;
 const INITIAL_BANKROLL = 100_000;
 const BET_COST = 2 * BOAT_STAKE;
 const cycleStart = (time: number) => time - time % CYCLE;
+const ODDS_WAIT = 10_000;
+const TRIFECTA_COMBINATIONS = 120;
+/** チャレンジに出題できる行: 結果確定・払戻あり・スタート展示6艇。 */
+const CHALLENGE_WHERE = `json_extract(r.body, '$.result.status') = 'official'
+  AND json_extract(r.body, '$.result.special') IS NULL
+  AND json_extract(r.body, '$.result.payouts') <> '{}'
+  AND (json_array_length(r.body, '$.exhibition.entries') = 6 OR EXISTS (
+    SELECT 1 FROM boat_official_observations o
+    WHERE o.id = r.id AND o.kind = 'beforeinfo' AND json_array_length(o.body, '$.entries') = 6))`;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ID_PATTERN = /^\d{4}-\d{2}-\d{2}-(?:0[1-9]|1\d|2[0-4])-(?:[1-9]|1[0-2])$/;
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
@@ -201,6 +211,9 @@ export class BoatCollector {
     )`);
     this.sql.exec("CREATE INDEX IF NOT EXISTS boat_practice_history_predictor ON boat_practice_history(predictor, checked_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS boat_practice_history_race ON boat_practice_history(race_id)");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS boat_practice_odds (
+      race_id TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, body TEXT NOT NULL
+    )`);
     this.ai.initialize();
   }
 
@@ -1169,6 +1182,85 @@ export class BoatCollector {
     return json({ race: picked, poolCount: candidates.length });
   }
 
+  private challengeMeta(): ChallengeMeta {
+    const rows = this.sql.exec<{ date: string; venue: string; count: number }>(
+      `SELECT r.date AS date, json_extract(r.body, '$.venue') AS venue, COUNT(*) AS count
+       FROM boat_races r WHERE ${CHALLENGE_WHERE} GROUP BY 1, 2 ORDER BY 1, 2`,
+    ).toArray();
+    const days: ChallengeMeta["days"] = {};
+    for (const { date, venue, count } of rows) (days[date] ??= {})[venue] = count;
+    return { minDate: rows[0]?.date ?? null, maxDate: rows.at(-1)?.date ?? null, days };
+  }
+
+  /** 条件に合う過去レースを1件出題する。結果・払戻・オッズは含めない。 */
+  private challengeRace(url: URL) {
+    const from = url.searchParams.get("from") ?? "";
+    const to = url.searchParams.get("to") ?? "";
+    const list = (name: string) => (url.searchParams.get(name) ?? "").split(",").filter(Boolean);
+    const venues = list("venues");
+    const exclude = list("exclude").slice(-50);
+    if (!DATE_PATTERN.test(from) || !DATE_PATTERN.test(to)) return json({ error: "対象期間が不正です" }, 400);
+    if (!venues.length || venues.length > 24 || venues.some((v) => !/^(0[1-9]|1\d|2[0-4])$/.test(v)))
+      return json({ error: "レース場を1つ以上選んでください" }, 400);
+    if (exclude.some((id) => !ID_PATTERN.test(id))) return json({ error: "出題済みレースの指定が不正です" }, 400);
+
+    const marks = (values: string[]) => values.map(() => "?").join(",");
+    const pick = (skip: string[]) => {
+      const rows = this.sql.exec<{ id: string }>(
+        `SELECT r.id AS id FROM boat_races r
+         WHERE r.date >= ? AND r.date <= ? AND json_extract(r.body, '$.venue') IN (${marks(venues)})
+           ${skip.length ? `AND r.id NOT IN (${marks(skip)})` : ""} AND ${CHALLENGE_WHERE}
+         ORDER BY RANDOM() LIMIT 20`,
+        from, to, ...venues, ...skip,
+      ).toArray();
+      for (const { id } of rows) {
+        const race = buildPracticePreRaceInfo(
+          JSON.parse(this.row(id)!.body) as BoatRecord,
+          this.loadPracticeObservations(undefined, undefined, id).get(id),
+        );
+        if (isChallengeReady(race)) return race;
+      }
+      return null;
+    };
+    // 条件が狭く全部出題済みなら、もう一度同じ範囲から選ぶ
+    const race = pick(exclude) ?? (exclude.length ? pick([]) : null);
+    return race ? json({ race }) : json({ error: "この条件で出題できるレースがありません" }, 404);
+  }
+
+  /** 3連単オッズ。締切前の記録 → 保存済みの締切時オッズ → 公式サイト（1ページ）の順に使う。 */
+  private async challengeOdds(url: URL) {
+    const id = url.searchParams.get("raceId") ?? "";
+    const row = ID_PATTERN.test(id) ? this.row(id) : undefined;
+    if (!row) return json({ error: "レース記録が見つかりません" }, 404);
+    const record = JSON.parse(row.body) as BoatRecord;
+    if (!record.result) return json({ error: "このレースの結果はまだ確定していません" }, 409);
+    const frozen = record.freeze?.trifectaFull;
+    if (frozen && Object.keys(frozen).length === TRIFECTA_COMBINATIONS)
+      return json({ phase: "pre-cutoff", prices: frozen } satisfies ChallengeOdds);
+    const saved = this.sql.exec<{ body: string }>("SELECT body FROM boat_practice_odds WHERE race_id = ?", id).toArray()[0];
+    if (saved) return json({ phase: "closing", prices: JSON.parse(saved.body) } satisfies ChallengeOdds);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const fetched = this.source.page(officialUrl("odds3t", record.date, record.venue, record.number)).then((page) => {
+        const prices = parseTrifectaFull(page);
+        if (parseOddsStatus(page).phase !== "closed" || !Object.keys(prices).length)
+          throw new BoatDataMissing("締切時オッズが未掲載です");
+        this.sql.exec("INSERT OR REPLACE INTO boat_practice_odds (race_id, fetched_at, body) VALUES (?, ?, ?)",
+          id, page.evidence.fetchedAt, JSON.stringify(prices));
+        return prices;
+      });
+      const prices = await Promise.race([fetched, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), ODDS_WAIT);
+      })]);
+      return json({ phase: "closing", prices } satisfies ChallengeOdds);
+    } catch {
+      return json({ phase: "unavailable", prices: {} } satisfies ChallengeOdds);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async practiceCheck(request: Request) {
     let parsed: ReturnType<typeof parsePracticeCheckRequest>;
     try {
@@ -1196,7 +1288,7 @@ export class BoatCollector {
     });
     const needsKimarite = record.result.status === "official" && !kimarite;
 
-    if (needsExtraPayout || needsKimarite) {
+    if (!parsed.savedOnly && (needsExtraPayout || needsKimarite)) {
       try {
         const page = await Promise.race([
           this.source.page(officialUrl("raceresult", record.date, record.venue, record.number)),
@@ -1538,6 +1630,9 @@ export class BoatCollector {
       return this.practiceCheck(request);
     }
     if (request.method !== "GET") return json({ error: "許可されていないメソッドです" }, 405);
+    if (path === "practice/challenge/meta") return json(this.challengeMeta());
+    if (path === "practice/challenge") return this.challengeRace(url);
+    if (path === "practice/challenge/odds") return this.challengeOdds(url);
     if (path === "practice/meta") return json(this.practiceMeta());
     if (path === "practice/random") return this.practiceRandom(url);
     if (path === "practice/stats" && request.method === "GET") return this.practiceStats(url);
