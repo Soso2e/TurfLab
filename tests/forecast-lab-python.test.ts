@@ -27,8 +27,8 @@ describe("forecast lab (Python M) → forecast-v1 → TS ledger", () => {
       expect(report.paired_log_loss.M1_vs_uniform.mean).toBeLessThan(0);
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 150_000);
-  it("python unit tests (leakage, one-shot holdout, no false claims) pass", async () => {
-    const { stderr } = await run(python, ["-m", "unittest", "forecast_lab.tests.test_forecast_lab"], { cwd: "scripts/python", timeout: 180_000 });
+  it("python unit tests (leakage, one-shot holdout, no false claims, frozen weights, learning DB) pass", async () => {
+    const { stderr } = await run(python, ["-m", "unittest", "forecast_lab.tests.test_forecast_lab", "forecast_lab.tests.test_live", "learning_db.tests.test_learning_db"], { cwd: "scripts/python", timeout: 180_000 });
     expect(stderr).toMatch(/OK/);
   }, 200_000);
 });

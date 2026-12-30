@@ -12,6 +12,8 @@ PRE_RACE_FIELDS = (
     "draw", "horse_number", "jockey", "horse_name", "carried_weight_kg",
 )
 MIN_FIELD = 5
+# Races from this day on are reserved for the one-time final check and are never used to fit a frozen model.
+FINAL_CHECK_START = "2026-10-13"
 
 
 def strip_prerace(entry: dict[str, Any]) -> dict[str, Any]:
@@ -78,6 +80,23 @@ class HistoryIndex:
                 acc += v
                 cum.append(acc)
             self.jockey_cum[name] = cum
+
+    def add_horse_runs(self, runs: list[dict[str, Any]]) -> int:
+        """Adds single-horse history rows (own past runs from the race pack) on days the archive lacks.
+
+        Only that horse's list and the field size of an otherwise unknown race are touched: a lone row says
+        nothing about the other runners, so jockey totals and race medians stay as they are."""
+        added = 0
+        for r in runs:
+            name = r["horse_name"]
+            if not name or r["date"] in self.horse_dates.get(name, []):
+                continue
+            self.horse[name] = sorted([*self.horse.get(name, []), r], key=lambda x: x["date"])
+            self.horse_dates[name] = [x["date"] for x in self.horse[name]]
+            if r.get("field_size"):
+                self.race_size.setdefault((r["track"], r["date"], r["race_no"]), r["field_size"])
+            added += 1
+        return added
 
     def horse_before(self, name: str, date: str) -> list[dict[str, Any]]:
         if not name or name not in self.horse:

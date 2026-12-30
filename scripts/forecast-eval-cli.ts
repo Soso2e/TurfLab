@@ -1,12 +1,13 @@
 // Odds-free forecast ledger tools.
 //   npm run forecast:lock   -- --root <exchange> --file <forecast.json>      (validate + write-once lock)
 //   npm run forecast:result -- --root <exchange> --official <result.json> --race-key "YYYY-MM-DD|場|11R"
-//   npm run forecast:report -- --root <exchange> [--math math-m1] [--ai ai-independent-v2] [--out report.json]
+//   npm run forecast:report -- --root <exchange> [--math math-m1] [--ai ai-independent-v3] [--out report.json]
 // Reads/writes only <root>/forecasts and <root>/forecast-results. No API, no AI, no network.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { validateForecast } from "../packages/shared/src/forecast-contract";
+import { AI_FORECASTER_ID } from "./independent-ai-assessment";
 import { buildReport, loadForecasts, loadResults, lockForecast, raceResultFromOfficial, safeKey } from "./forecast-eval";
 
 async function main() {
@@ -14,7 +15,7 @@ async function main() {
   const { values } = parseArgs({
     args: rest,
     options: { root: { type: "string" }, file: { type: "string" }, official: { type: "string" }, "race-key": { type: "string" },
-      math: { type: "string", default: "math-m1" }, ai: { type: "string", default: "ai-independent-v2" }, out: { type: "string" } },
+      math: { type: "string", default: "math-m1" }, ai: { type: "string", default: AI_FORECASTER_ID }, out: { type: "string" } },
   });
   if (!values.root) throw new Error("--root <exchange dir> is required");
   if (command === "lock") {

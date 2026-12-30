@@ -1,4 +1,4 @@
-"""CLI: python scripts/python/forecast_lab/cli.py <backtest|predict|demo> ..."""
+"""CLI: python scripts/python/forecast_lab/cli.py <backtest|predict|live|demo> ..."""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +15,7 @@ from forecast_lab import synthetic  # noqa: E402
 from forecast_lab.audit import audit  # noqa: E402
 from forecast_lab.bridge import bridge_compare  # noqa: E402
 from forecast_lab.evaluate import run_backtest  # noqa: E402
+from forecast_lab.live import run_live  # noqa: E402
 from forecast_lab.source import load_runs  # noqa: E402
 from forecast_lab.tickets import run_ticket_study  # noqa: E402
 
@@ -38,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--cutoff-at", required=True, help="information cutoff (ISO, tz); must be <= generated-at")
     p.add_argument("--generated-at")
+    lv = sub.add_parser("live", help="race on stdin -> forecast-v1 on stdout, with the frozen model (used by the Worker)")
+    lv.add_argument("--csv-dir", required=True)
+    lv.add_argument("--model", required=True, help="frozen model file; fitted once if it does not exist yet")
     d = sub.add_parser("demo", help="synthetic end-to-end run (not real data)")
     d.add_argument("--out-dir", required=True)
     br = sub.add_parser("bridge", help="read-only: compare 6-eval softmax (exchange/outcomes) vs M forecast")
@@ -70,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "predict":
         rec = predict_mod.run(Path(a.csv_dir), Path(a.pack), Path(a.out), a.cutoff_at, a.generated_at)
         print(json.dumps({"race": rec["race"]["race_key_human"], "horses": len(rec["horses"])}, ensure_ascii=False))
+        return 0
+    if a.cmd == "live":
+        print(json.dumps(run_live(json.loads(sys.stdin.buffer.read().decode("utf-8")), Path(a.csv_dir), Path(a.model)),
+                         ensure_ascii=False))
         return 0
     if a.cmd == "bridge":
         rep = bridge_compare(Path(a.exchange_dir))

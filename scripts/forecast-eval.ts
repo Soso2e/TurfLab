@@ -294,6 +294,15 @@ export async function lockForecast(root: string, forecast: Forecast): Promise<Lo
   return { status: "locked", path: file };
 }
 
+/** Latest official result in evaluation form. A corrected result replaces the earlier one; forecasts never change. */
+export async function saveForecastResult(root: string, result: RaceResult): Promise<void> {
+  const file = path.join(root, "forecast-results", result.date_jst, `${safeKey(result.race_key_human)}.json`);
+  const body = JSON.stringify(result, null, 1);
+  if ((await readFile(file, "utf8").catch(() => null)) === body) return;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, body);
+}
+
 async function jsonFiles(dir: string): Promise<string[]> {
   const out: string[] = [];
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
@@ -343,7 +352,9 @@ export function raceResultFromOfficial(doc: Record<string, unknown>, raceKeyHuma
 
 export interface FullReport {
   version: string; math_id: string; ai_id: string;
-  counts: { forecasts: number; rejected: number; results: number; paired: number; ai_excluded_knowledge_cutoff: number };
+  counts: { forecasts: number; rejected: number; results: number; paired: number; ai_excluded_knowledge_cutoff: number; field_mismatch: number };
+  /** Same races, probabilities exactly as frozen. Negative difference: the AI had the lower loss. */
+  head_to_head: { log_loss: { math: number; ai: number; equal_mix: number; uniform: number } | null; ai_minus_math: DayDiff & { verdict: Verdict }; equal_mix_minus_math: DayDiff & { verdict: Verdict } };
   single: Record<string, { races: number; log_loss: number; brier: number; top3_brier: number | null; pace_class_accuracy: number | null }>;
   ensemble: Omit<EnsembleReport, "rows">;
   disagreement: DisagreementReport;
@@ -362,13 +373,15 @@ export function buildReport(forecasts: Forecast[], results: RaceResult[], reject
   const single: FullReport["single"] = {};
   const acc: Record<string, { ll: number[]; br: number[]; t3: number[]; pace: boolean[] }> = {};
   const pairs: PairedRace[] = [];
-  let aiExcluded = 0;
+  let aiExcluded = 0, mismatch = 0;
   for (const [key, { M, A }] of byRace) {
     const result = resultBy.get(key);
     if (!result) continue;
     for (const f of [M, A]) {
       if (!f) continue;
       if (f.forecaster.kind === "ai" && !leakFreeEligible(f)) { aiExcluded++; continue; }
+      // A late scratch or a replaced horse: the forecast is for another field, so it is counted, not scored.
+      if (result.winners.some((w) => !f.horses.some((h) => h.horse_number === w))) { mismatch++; continue; }
       const s = scoreForecast(f, result);
       const a = (acc[f.forecaster.id] ??= { ll: [], br: [], t3: [], pace: [] });
       a.ll.push(s.log_loss); a.br.push(s.brier);
@@ -389,6 +402,14 @@ export function buildReport(forecasts: Forecast[], results: RaceResult[], reject
     races: a.ll.length, log_loss: round(mean(a.ll)), brier: round(mean(a.br)),
     top3_brier: a.t3.length ? round(mean(a.t3)) : null, pace_class_accuracy: a.pace.length ? round(a.pace.filter(Boolean).length / a.pace.length, 3) : null,
   };
+  const days = pairs.map((r) => r.date);
+  const lossM = pairs.map((r) => raceLoss(r.pM, r.winners)), lossA = pairs.map((r) => raceLoss(r.pA, r.winners));
+  const lossMix = pairs.map((r) => raceLoss(logPool(r.pM, r.pA, 0.5, 0.5), r.winners)); // fixed half-and-half, nothing fitted
+  const judged = (a: number[]) => { const d = dayBlockDifference(a, lossM, days); return { ...d, verdict: verdict(d) }; };
+  const head_to_head = {
+    log_loss: pairs.length ? { math: round(mean(lossM)), ai: round(mean(lossA)), equal_mix: round(mean(lossMix)), uniform: round(mean(pairs.map((r) => Math.log(r.pM.length)))) } : null,
+    ai_minus_math: judged(lossA), equal_mix_minus_math: judged(lossMix),
+  };
   const ens = walkForwardEnsemble(pairs);
   const { rows, ...ensemble } = ens;
   const eVsM = ens.paired?.["E_vs_M"];
@@ -399,7 +420,7 @@ export function buildReport(forecasts: Forecast[], results: RaceResult[], reject
     : "統合の効果は検出されていない（採用しない）";
   return {
     version: EVAL_VERSION, math_id: mathId, ai_id: aiId,
-    counts: { forecasts: forecasts.length, rejected: rejectedCount, results: results.length, paired: pairs.length, ai_excluded_knowledge_cutoff: aiExcluded },
-    single, ensemble, disagreement: disagreementReport(rows), reason_discovery: reasonCategoryDiscovery(rows), claim,
+    counts: { forecasts: forecasts.length, rejected: rejectedCount, results: results.length, paired: pairs.length, ai_excluded_knowledge_cutoff: aiExcluded, field_mismatch: mismatch },
+    head_to_head, single, ensemble, disagreement: disagreementReport(rows), reason_discovery: reasonCategoryDiscovery(rows), claim,
   };
 }

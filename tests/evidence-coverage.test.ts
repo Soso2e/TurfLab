@@ -135,7 +135,10 @@ it("holds back a formal-looking answer without evidence, and stays stable across
   expect(second.provisional_predictions).toHaveLength(1);
   expect(await readdir(dir)).toHaveLength(1);
   expect(infer).toHaveBeenCalledTimes(4);
-  expect(String(infer.mock.calls)).toContain("external_forecasts");
+  // The frozen AI forecast declares that no outside opinion was used, so none may be in its prompt.
+  const prediction = String(infer.mock.calls.at(-1)![1]);
+  expect(prediction).toContain("evidence_coverage");
+  for (const word of ["external_forecasts", "math_prediction", "数理", "前日の検証仮説", "振り返りメモ"]) expect(prediction).not.toContain(word);
 });
 
 it("does not ask for going before the 3-hour window", async () => {
