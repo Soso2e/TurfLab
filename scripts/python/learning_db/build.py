@@ -13,7 +13,7 @@ import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analyze_history import (  # noqa: E402
@@ -23,7 +23,8 @@ from analyze_history import (  # noqa: E402
 from forecast_lab.corners import horse_corners, race_row_corners  # noqa: E402
 
 from .schema import (  # noqa: E402
-    INDEXES, LABELS, ODDS_SCHEMA, SCHEMA_VERSION, TABLES, TICKET_SIZE, TICKETS, VIEWS, normalize_combo, period_of, race_key,
+    HAS_FINISH, INDEXES, LABELS, ODDS_SCHEMA, SCHEMA_VERSION, TABLES, TICKET_SIZE, TICKETS, VIEWS, normalize_combo, period_of,
+    race_key,
 )
 from .sources import PAYOUT_COLUMN, Table, tables  # noqa: E402
 
@@ -48,12 +49,18 @@ def _insert(db: sqlite3.Connection, table: str, row: dict[str, Any], verb: str =
 
 
 class Merger:
-    """First copy of a record wins; an identical copy is counted, a different one quarantines its race."""
+    """One copy per record. Identical copies are counted. A copy saved before the race is replaced by one with
+    the result (months are saved again as they fill up). Two different results quarantine the race."""
 
-    def __init__(self) -> None:
+    def __init__(self, has_result: Callable[[tuple], bool] = lambda value: True) -> None:
         self.rows: dict[Any, tuple] = {}
-        self.duplicates = 0
-        self.conflicts: set[str] = set()
+        self.has_result = has_result
+        self.duplicates = self.superseded = 0
+        self._conflicts: dict[Any, str] = {}
+
+    @property
+    def conflicts(self) -> set[str]:
+        return set(self._conflicts.values())
 
     def add(self, key: Any, race: str, value: tuple) -> None:
         old = self.rows.setdefault(key, value)
@@ -61,8 +68,13 @@ class Merger:
             return
         if old == value:
             self.duplicates += 1
+        elif self.has_result(old) != self.has_result(value):
+            self.superseded += 1
+            if self.has_result(value):
+                self.rows[key] = value
+                self._conflicts.pop(key, None)
         else:
-            self.conflicts.add(race)
+            self._conflicts[key] = race
 
 
 def _key(r: dict[str, str]) -> tuple[str, str, str, int] | None:
@@ -136,44 +148,69 @@ def _runner(r: dict[str, str]) -> tuple[dict, dict, int | None] | None:
 
 
 def payout_columns(header: list[str]) -> tuple[dict[tuple[str, str], dict[str, Any]], list[str]]:
-    """Groups payout columns by (ticket, set number). Unread columns are returned, not guessed."""
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    """Payout columns by (ticket, winning set). Columns that cannot be placed are returned, never guessed or dropped silently.
+
+    The official table writes one horse per cell: 馬複組番1/馬複組番2 are the two horses of one set, ワイド組番2馬番1 is
+    the first horse of the second set, 複勝組番2 is the second placed horse (a set of its own)."""
+    combos: dict[tuple[str, str], dict[int, int]] = {}
+    payouts: dict[tuple[str, str], int] = {}
+    popularity: dict[tuple[str, str], int] = {}
     unread: list[str] = []
     for i, name in enumerate(header):
         m = PAYOUT_COLUMN.match(name)
         if not m:
             continue
-        ticket, rest = LABELS[m[1]], re.sub(r"[((]円[))]", "", m[2])
-        digits = re.findall(r"\d+", rest)
-        field = "combo" if re.search(r"組番|馬番|番号|組合", rest) else "payout" if "払戻" in rest else "popularity" if "人気" in rest else None
-        if field is None or len(digits) > 1:
+        ticket, rest = LABELS[m[1]], re.sub(r"\(円\)$", "", m[2])
+        if c := re.fullmatch(r"組番(\d*)馬番(\d)", rest):
+            combos.setdefault((ticket, c[1]), {})[int(c[2])] = i
+        elif c := re.fullmatch(r"組番(\d*)", rest):
+            if TICKET_SIZE[ticket] == 1 or not c[1]:
+                combos.setdefault((ticket, c[1]), {})[1] = i
+            else:
+                combos.setdefault((ticket, ""), {})[int(c[1])] = i
+        elif c := re.fullmatch(r"払戻金?(\d*)", rest):
+            payouts[(ticket, c[1])] = i
+        elif c := re.fullmatch(r"人気(\d*)", rest):
+            popularity[(ticket, c[1])] = i
+        else:
             unread.append(name)
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, parts in combos.items():
+        if key not in payouts:
+            unread += [header[i] for i in parts.values()]
             continue
-        groups.setdefault((ticket, digits[0] if digits else ""), {})[field] = i
-    return {k: g for k, g in groups.items() if "combo" in g and "payout" in g}, unread
+        # 馬複人気1 belongs to the only set of its ticket although the payout has no number.
+        only = sum(k[0] == key[0] for k in combos) == 1
+        groups[key] = {"combo": [parts[n] for n in sorted(parts)], "payout": payouts[key],
+                       "popularity": popularity.get(key, popularity.get((key[0], "1")) if only else None)}
+    unread += [header[i] for key, i in payouts.items() if key not in combos]
+    return groups, unread
 
 
 def _payouts(row: list[str], groups: dict[tuple[str, str], dict[str, Any]], key: str) -> Iterable[tuple[dict, bool]]:
     cell = lambda i: norm_text(row[i]) if i is not None and i < len(row) else ""  # noqa: E731
     for (ticket, _), g in groups.items():
-        combo_text, payout_text = cell(g["combo"]), cell(g["payout"])
+        combo_text, payout_text = " ".join(cell(i) for i in g["combo"]).strip(), cell(g["payout"])
         if not combo_text and not payout_text:
             continue
         combo = normalize_combo(ticket, [int(n) for n in re.findall(r"\d+", combo_text)])
         payout = parse_int(payout_text)
         if combo is None or not payout:
-            yield {}, False
+            yield {"ticket": ticket}, False
             continue
         yield {"race_key": key, "ticket": ticket, "combo": "-".join(map(str, combo)), "payout_yen": payout,
-               "popularity": parse_int(cell(g.get("popularity")))}, True
+               "popularity": parse_int(cell(g["popularity"]))}, True
 
 
 def load_archive(db: sqlite3.Connection, roots: list[Path]) -> dict[str, Any]:
-    races, runners, payouts = Merger(), Merger(), Merger()
+    races = Merger(lambda v: v[1]["last_3f_s"] is not None or v[1]["laps_json"] != "[]" or v[1]["corners_json"] != "[]")
+    runners = Merger(lambda v: bool(v[1]["finish_text"] or v[1]["margin_text"]))
+    payouts = Merger()
     corner_map: dict[str, list] = {}
     seen: dict[str, str] = {}
     counts: Counter = Counter()
     unread: set[str] = set()
+    unusable: Counter = Counter()
     for t in tables(roots):
         if t.kind == "odds":
             continue  # stored separately by build_odds
@@ -195,7 +232,8 @@ def load_archive(db: sqlite3.Connection, roots: list[Path]) -> dict[str, Any]:
                 if parsed:
                     pre, post, corners = parsed
                     races.add(pre["race_key"], pre["race_key"], (pre, post))
-                    corner_map.setdefault(pre["race_key"], corners)
+                    if races.rows[pre["race_key"]][0] is pre:  # this copy is the one in use
+                        corner_map[pre["race_key"]] = corners
             elif t.kind == "horses":
                 parsed = _runner(r)
                 if parsed:
@@ -207,7 +245,7 @@ def load_archive(db: sqlite3.Connection, roots: list[Path]) -> dict[str, Any]:
                     if ok:
                         payouts.add((p["race_key"], p["ticket"], p["combo"]), p["race_key"], (p,))
                     else:
-                        counts["payout_cells_unusable"] += 1
+                        unusable[p["ticket"]] += 1
             bad += not parsed
         if t.kind == "unknown":
             _insert(db, "quarantine", {"kind": "file", "item": t.name, "reason": "見出しを認識できない"}, "INSERT OR IGNORE")
@@ -235,7 +273,8 @@ def load_archive(db: sqlite3.Connection, roots: list[Path]) -> dict[str, Any]:
     for key in sorted(conflicted):
         _insert(db, "quarantine", {"kind": "race", "item": key, "reason": "重複行の内容が一致しない"})
     counts["duplicate_rows"] = races.duplicates + runners.duplicates + payouts.duplicates
-    return {**counts, "races_quarantined": db.execute("SELECT COUNT(*) FROM races WHERE quarantined=1").fetchone()[0],
+    counts["rows_replaced_by_result"] = races.superseded + runners.superseded
+    return {**counts, "payouts_unusable": dict(unusable), "races_quarantined": db.execute("SELECT COUNT(*) FROM races WHERE quarantined=1").fetchone()[0],
             "payout_columns_unread": sorted(unread)}
 
 
@@ -340,7 +379,10 @@ def summary(db: sqlite3.Connection) -> dict[str, Any]:
     month = [dict(zip(("month", "races", "runners", "finished"), r)) for r in db.execute("""
         SELECT substr(r.date,1,7) m, COUNT(DISTINCT r.race_key), COUNT(*), SUM(x.finish IS NOT NULL)
         FROM races r JOIN runner_results x USING (race_key) GROUP BY m ORDER BY m""")]
-    return {"rows": {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES},
+    unfinished = dict(db.execute(f"""SELECT period, COUNT(*) FROM races r WHERE NOT {HAS_FINISH} GROUP BY period"""))
+    by_ticket = dict(db.execute("SELECT ticket, COUNT(*) FROM payouts GROUP BY ticket"))
+    return {"races_without_finish": unfinished, "payouts_by_ticket": by_ticket,
+            "rows": {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES},
             "periods": dict(db.execute("SELECT period, COUNT(*) FROM races GROUP BY period")), "by_month": month}
 
 

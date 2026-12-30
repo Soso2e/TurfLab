@@ -71,13 +71,15 @@ export async function runMathForecast(pack: Row, options: MathForecastOptions): 
 /** Rebuilds the analysis DB in <home>/learning. The production database is neither read nor written. */
 export async function runLearningDbBuild(home: string, timeoutMs = 600_000): Promise<Row> {
   const cli = script("learning_db", "cli.py"), out = path.join(home, "learning");
-  const db = await runPythonJson([cli, "build", "--csv-dir", path.join(home, "nar-csv"), "--exchange-dir", path.join(home, "exchange"),
+  // Payout tables exist only in the monthly archive; files present in both places are read once.
+  const db = await runPythonJson([cli, "build", "--csv-dir", path.join(home, "nar-csv"),
+    "--csv-dir", path.join(home, "nar-archive"), "--exchange-dir", path.join(home, "exchange"),
     "--experiments-dir", path.join(out, "experiments"), "--out", path.join(out, "learning.sqlite"),
     "--report", path.join(out, "build-report.json")], "", timeoutMs);
   const odds = await runPythonJson([cli, "odds", "--odds-dir", path.join(home, "nar-archive"),
     "--out", path.join(out, "learning-odds.sqlite"), "--report", path.join(out, "odds-report.json")], "", timeoutMs);
   const count = obj(db.rows);
-  return { races: count.races ?? 0, runners: count.runners ?? 0, forecasts: count.forecasts ?? 0, lessons: count.lessons ?? 0,
+  return { races: count.races ?? 0, runners: count.runners ?? 0, payouts: count.payouts ?? 0, forecasts: count.forecasts ?? 0, lessons: count.lessons ?? 0,
     races_quarantined: obj(db.archive).races_quarantined ?? 0, features: obj(db.features).status ?? null,
     final_odds: odds.rows ?? 0, content_sha256: db.content_sha256 ?? null };
 }

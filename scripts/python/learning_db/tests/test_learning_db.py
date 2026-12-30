@@ -11,13 +11,21 @@ from forecast_lab.data import HistoryIndex, group_races
 from forecast_lab.features import FEATURES, build_race_features
 from forecast_lab.source import load_runs
 from learning_db.build import build, build_odds, payout_columns
-from learning_db.schema import FINAL_CHECK_START, TABLES
+from learning_db.schema import FINAL_CHECK_START, TABLES, TICKETS
 
 RACE = ["競馬場", "競走年月日", "レース番号", "発走時刻", "競走種類名称", "レース名", "芝ダート区分", "回り", "距離", "天候", "馬場", "頭数", "条件",
         "1着賞金(円)", "上がり4F", "上がり3F", "ハロンタイム1", "コーナー名称1", "コーナー通過順1"]
 HORSE = ["競馬場", "競走年月日", "レース番号", "枠番", "馬番", "馬名", "性", "齢", "生年月日", "父馬名", "母馬名", "母父馬名", "騎手名", "負担重量",
          "調教師", "馬体重", "馬体重増減", "全成績", "着順", "タイム", "着差", "上がり3F", "人気"]
-PAY = ["競馬場", "競走年月日", "レース番号", "レース名", "単勝組番1", "単勝払戻金1(円)", "単勝人気1", "3連単組番1", "3連単払戻金1(円)", "3連単人気1", "ワイド備考"]
+# Header of the official payback table, as saved in 2026-06 to 11.
+PAY = ("競馬場,競走年月日,レース番号,レース名,単勝組番,単勝払戻金（円）,単勝人気,複勝組番1,複勝払戻金1（円）,複勝人気1,複勝組番2,複勝払戻金2（円）,複勝人気2,"
+       "複勝組番3,複勝払戻金3（円）,複勝人気3,枠複組番1,枠複組番2,枠複払戻金（円）,枠複人気,枠単組番1,枠単組番2,枠単払戻金（円）,枠単人気,"
+       "馬複組番1,馬複組番2,馬複払戻金（円）,馬複人気1,馬単組番1,馬単組番2,馬単払戻金（円）,馬単人気1,ワイド組番1馬番1,ワイド組番1馬番2,"
+       "ワイド払戻金1（円）,ワイド人気1,ワイド組番2馬番1,ワイド組番2馬番2,ワイド払戻金2（円）,ワイド人気2,ワイド組番3馬番1,ワイド組番3馬番2,"
+       "ワイド払戻金3（円）,ワイド人気3,３連複組番馬番1,３連複組番馬番2,３連複組番馬番3,３連複払戻金（円）,３連複人気,３連単組番馬番1,"
+       "３連単組番馬番2,３連単組番馬番3,３連単払戻金（円）,３連単人気").split(",")
+PAID = ("高知,2026/10/12,1,テスト,3,250,1,3,110,1,1,120,2,2,130,3,1,3,400,2,3,1,700,4,3,1,800,5,3,1,\"1,200\",6,"
+        "1,3,210,1,2,3,220,2,1,2,230,3,3,1,2,900,7,3,1,2,\"12,340\",8")
 ODDS = ["競馬場", "競走年月日", "レース番号", "賭式", "番号1", "番号2", "番号3", "オッズ", "オッズ（最大）", "人気"]
 
 
@@ -51,7 +59,7 @@ class LearningDbTest(unittest.TestCase):
         src = self.dir / "csv"
         write(src / "race.csv", [RACE, *race_rows("2026/10/12", 1), *race_rows("2026/10/13", 1)])
         write(src / "horse.csv", [HORSE, *horse_rows("2026/10/12", 1), *horse_rows("2026/10/13", 1)])
-        write(src / "pay.csv", [PAY, ["高知", "2026/10/12", 1, "テスト", "3", "250", "1", "3-1-2", "12,340", "5", ""]])
+        write(src / "pay.csv", [PAY, *csv.reader([PAID])])
         return src
 
     def rows(self, db, sql):
@@ -64,14 +72,18 @@ class LearningDbTest(unittest.TestCase):
     def test_one_row_per_runner_with_results_market_and_periods_apart(self):
         db = self.dir / "learning.sqlite"
         rep = build(db, [self.archive()], features=False)
-        self.assertEqual((rep["rows"]["races"], rep["rows"]["runners"], rep["rows"]["payouts"]), (2, 8, 2))
+        self.assertEqual((rep["rows"]["races"], rep["rows"]["runners"], rep["rows"]["payouts"]), (2, 8, 13))
         self.assertEqual(rep["by_month"], [{"month": "2026-10", "races": 2, "runners": 8, "finished": 6}])
-        self.assertEqual(rep["archive"]["payout_columns_unread"], ["ワイド備考"])
+        self.assertEqual(rep["archive"]["payout_columns_unread"], [])
         self.assertEqual(self.rows(db, "SELECT carried_weight_kg, allowance_mark, body_weight_change_kg FROM runners WHERE horse_number=1 LIMIT 1"),
                          [(52.0, "▲", -4)])
         self.assertEqual(self.rows(db, "SELECT status, finish FROM runner_results WHERE horse_number=4 LIMIT 1"), [("scratched", None)])
         self.assertEqual(self.rows(db, "SELECT time_s, corners_json FROM runner_results WHERE horse_number=2 LIMIT 1"), [(91.4, "[3]")])
-        self.assertEqual(self.rows(db, "SELECT combo, payout_yen FROM payouts WHERE ticket='trifecta'"), [("3-1-2", 12340)])
+        paid = {(t, c): (y, p) for t, c, y, p in self.rows(db, "SELECT ticket, combo, payout_yen, popularity FROM payouts")}
+        self.assertEqual({t for t, _ in paid}, set(TICKETS))
+        self.assertEqual(paid[("trifecta", "3-1-2")], (12340, 8))
+        self.assertEqual((paid[("exacta", "3-1")], paid[("quinella", "1-3")], paid[("wide", "2-3")]), ((1200, 6), (800, 5), (220, 2)))
+        self.assertEqual((paid[("trio", "1-2-3")], paid[("place", "2")], paid[("bracket_exacta", "3-1")]), ((900, 7), (130, 3), (700, 4)))
         # the dev view never shows a race of the reserved period
         self.assertEqual(self.rows(db, "SELECT DISTINCT date FROM dev_runs"), [("2026-10-12",)])
         self.assertLess("2026-10-12", FINAL_CHECK_START)
@@ -151,10 +163,27 @@ class LearningDbTest(unittest.TestCase):
         again = build_odds(db, [src])
         self.assertEqual((again["files_added"], again["files_already_read"], again["rows"]), ([], 1, 4))
 
-    def test_payout_header_variants(self):
-        groups, unread = payout_columns(["3連複組番", "3連複払戻金", "3連複人気", "複勝馬番2", "複勝払戻金2"])
-        self.assertEqual(sorted(groups), [("place", "2"), ("trio", "")])
-        self.assertEqual(unread, [])
+    def test_a_month_saved_again_after_the_race_replaces_the_unfinished_copy(self):
+        src = self.dir / "csv"
+        ran = horse_rows("2026/10/12", 1)
+        at = {c: i for i, c in enumerate(HORSE)}
+        early = [[("" if c in ("着順", "タイム", "着差", "上がり3F", "人気", "馬体重", "馬体重増減") else row[at[c]]) for c in HORSE] for row in ran]
+        blank = [[*race_rows("2026/10/12", 1)[0][:14], "", "", "", "", ""]]
+        write(src / "a.csv", [HORSE, *ran]); write(src / "b.csv", [HORSE, *early])
+        write(src / "c.csv", [RACE, *blank]); write(src / "d.csv", [RACE, *race_rows("2026/10/12", 1)])
+        write(src / "e.csv", [RACE, *race_rows("2026/10/11", 1)]); write(src / "f.csv", [HORSE, *[[r[0], "2026/10/11", *r[2:]] for r in early]])
+        db = self.dir / "learning.sqlite"
+        rep = build(db, [src], features=False)
+        self.assertEqual((rep["archive"]["races_quarantined"], rep["archive"]["rows_replaced_by_result"]), (0, 5))
+        self.assertEqual(self.rows(db, "SELECT COUNT(*) FROM runner_results WHERE finish IS NOT NULL"), [(3,)])
+        # a race without any finisher is kept and counted, but the dev views leave it out
+        self.assertEqual(rep["races_without_finish"], {"dev": 1})
+        self.assertEqual(self.rows(db, "SELECT DISTINCT date FROM dev_races"), [("2026-10-12",)])
+
+    def test_payout_columns_that_do_not_fit_are_reported(self):
+        groups, unread = payout_columns(["複勝組番2", "複勝払戻金2(円)", "馬単組番1", "馬単組番2", "ワイド備考", "単勝払戻金(円)"])
+        self.assertEqual(sorted(groups), [("place", "2")])
+        self.assertEqual(sorted(unread), sorted(["馬単組番1", "馬単組番2", "ワイド備考", "単勝払戻金(円)"]))
 
 
 if __name__ == "__main__":

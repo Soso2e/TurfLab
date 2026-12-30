@@ -16,13 +16,16 @@
 Workerは1日1回、60分以内に発走するレースが無い周期に作り直す。手動では次のとおり。
 
 ```
-npm run learning:db -- build --csv-dir <nar-csv> --exchange-dir <exchange> --out <...>/learning.sqlite --report <...>/build-report.json
+npm run learning:db -- build --csv-dir <nar-csv> --csv-dir <nar-archive> --exchange-dir <exchange> --out <...>/learning.sqlite --report <...>/build-report.json
 npm run learning:db -- odds  --odds-dir <nar-archive> --out <...>/learning-odds.sqlite
 npm run learning:db -- check --db <...>/learning.sqlite
 ```
 
 - 入力は**本人が保存したCSV/ZIPだけ**。ダウンロードはしない。原本は読むだけで、PCの外にもGitHubにも出さない。
 - 一時ファイルに作り、完成したときだけ置き換える。同じ入力からは同じ `content_sha256` になる。
+- 払戻表は `nar-archive/` のZIPにだけある。同じ中身のファイルは一度だけ読む。
+- 同じ月を保存し直したとき、結果の無い古い行は結果のある行に置き換える。結果どうしが食い違うレースだけ隔離する。
+- 着順の付いた馬がいないレース（中止、保存時に未発走など）は残すが、`dev_*` には出さない。件数は `races_without_finish`。
 - numpyが無い環境では特徴量だけを省き、ほかの表は作る。
 
 ## 表と、混ぜてはいけないもの

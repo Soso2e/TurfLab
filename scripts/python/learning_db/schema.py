@@ -57,12 +57,15 @@ INDEXES = (
     "CREATE INDEX races_date ON races(date)",
 )
 
+# Races called off, or saved before they were run, have no finisher. They stay in the DB but not in the dev views.
+HAS_FINISH = "EXISTS (SELECT 1 FROM runner_results f WHERE f.race_key=r.race_key AND f.finish IS NOT NULL)"
+
 VIEWS = {
-    "dev_races": "SELECT * FROM races WHERE period='dev' AND quarantined=0",
-    "dev_runs": """SELECT r.date, r.track, r.race_no, r.surface, r.distance_m, r.class_text, r.prize1_yen, r.field_size,
+    "dev_races": f"SELECT * FROM races r WHERE period='dev' AND quarantined=0 AND {HAS_FINISH}",
+    "dev_runs": f"""SELECT r.date, r.track, r.race_no, r.surface, r.distance_m, r.class_text, r.prize1_yen, r.field_size,
         u.*, x.finish, x.status, x.time_s, x.margin_text, x.last_3f_s, x.corners_json
         FROM races r JOIN runners u USING (race_key) JOIN runner_results x USING (race_key, horse_number)
-        WHERE r.period='dev' AND r.quarantined=0""",
+        WHERE r.period='dev' AND r.quarantined=0 AND {HAS_FINISH}""",
     "dev_features": """SELECT f.* FROM features f JOIN races r USING (race_key)
         WHERE r.period='dev' AND r.quarantined=0""",
 }
