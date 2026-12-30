@@ -5,7 +5,7 @@ import {
 } from "../../../packages/shared/src/boatrace";
 
 const ROOT = "https://www.boatrace.jp/owpc/pc/race/";
-type PageName = "index" | "raceindex" | "racelist" | "odds2tf" | "odds3t" | "beforeinfo" | "raceresult";
+type PageName = "index" | "raceindex" | "racelist" | "odds2tf" | "odds3t" | "odds3f" | "beforeinfo" | "raceresult";
 type Page = { html: string; evidence: Evidence };
 
 export interface RacelistEntry {
@@ -122,12 +122,7 @@ export function parseProgram(page: Page, venueName: string): BoatRace[] {
 
 export function parseOdds(page: Page, kind: "exacta" | "trifecta"): BoatOdds {
   const $ = load(page.html);
-  const date = dateOf(page);
-  const cutoff = pageCutoff($, page);
-  const update = text($(".tab4_refreshText").text());
-  const updatedAt = /オッズ更新時間/.test(update) ? clock(date, update) : null;
-  const phase = /締切時オッズ/.test(text($(".tab4_time").text()))
-    ? "closed" : updatedAt ? "open" : "missing";
+  const { phase, cutoff, updatedAt } = parseOddsStatus(page);
   const prices: Record<string, number> = {};
   // The first column group is first-place boat 1. Triple rows carry the second
   // boat in a rowspan, and every group has its own third-boat and price cells.
@@ -155,6 +150,12 @@ export function parseOdds(page: Page, kind: "exacta" | "trifecta"): BoatOdds {
   return { phase, cutoff, updatedAt, evidence: page.evidence, prices };
 }
 
+/** 1行目のヘッダーから艇番だけを左から読む。実ページでは艇番の隣に選手名のセルが並ぶ。 */
+function boatHeaders($: ReturnType<typeof load>, table: ReturnType<ReturnType<typeof load>>) {
+  return table.find("thead tr").first().find("th").toArray()
+    .map((el) => text($(el).text())).filter((value) => /^[1-6]$/.test(value)).map(Number);
+}
+
 /**
  * 3連単全120通りのオッズを取得する。公式テーブルは1着艇ごとに6列並ぶ構造。
  * 取得できない買い目（欠場・艇番重複など）はキー不在。欠損はキー不在として扱う。
@@ -165,8 +166,7 @@ export function parseTrifectaFull(page: Page): Partial<Record<string, number>> {
   const table = $("table").filter((_, el) => $(el).find("td.oddsPoint").length > 0).first();
   if (!table.length) return prices;
 
-  // 1行目のヘッダーから1着艇番号（"1"〜"6"）を読み取る（2行目に選手名等があっても影響を受けない）
-  const headers = table.find("thead tr").first().find("th").toArray().map((el) => Number(text($(el).text())));
+  const headers = boatHeaders($, table);
   const colCount = headers.length;
   if (colCount < 1 || colCount > 6 || headers[0] !== 1 || headers.some((b) => !isBoat(b))) return prices;
 
@@ -202,6 +202,45 @@ export function parseTrifectaFull(page: Page): Partial<Record<string, number>> {
   });
 
   return prices;
+}
+
+/**
+ * 3連複全20通りのオッズを取得する。3連単と同じ段組で、組番は昇順（例 "1-2-3"）。
+ * 使わないマスは空欄（is-disabled）。取得できない組番はキー不在。
+ */
+export function parseTrioFull(page: Page): Partial<Record<string, number>> {
+  const $ = load(page.html);
+  const prices: Partial<Record<string, number>> = {};
+  const table = $("table").filter((_, el) => $(el).find("td.oddsPoint").length > 0).first();
+  if (!table.length) return prices;
+  const headers = boatHeaders($, table);
+  if (headers.join() !== BOATS.join()) return prices;
+  const seconds = new Array<number>(6).fill(0);
+  table.find("tbody tr").each((_, row) => {
+    const cells = $(row).children("td");
+    const step = cells.length === 18 ? 3 : cells.length === 12 ? 2 : 0;
+    if (!step) return;
+    for (let col = 0; col < 6; col++) {
+      const base = col * step;
+      if (step === 3) seconds[col] = Number(text(cells.eq(base).text()));
+      const third = Number(text(cells.eq(base + step - 2).text()));
+      const priceCell = cells.eq(base + step - 1);
+      const raw = text(priceCell.text());
+      if (!priceCell.hasClass("oddsPoint") || !/^\d+(?:,\d{3})*(?:\.\d+)?$/.test(raw)) continue;
+      if (!isBoat(seconds[col]) || !isBoat(third) || headers[col] >= seconds[col] || seconds[col] >= third) continue;
+      prices[`${headers[col]}-${seconds[col]}-${third}`] = Number(raw.replaceAll(",", ""));
+    }
+  });
+  return prices;
+}
+
+/** オッズページの状態。open=発売中（更新時刻あり）、closed=締切時オッズ。 */
+export function parseOddsStatus(page: Page): Pick<BoatOdds, "phase" | "cutoff" | "updatedAt"> {
+  const $ = load(page.html);
+  const update = text($(".tab4_refreshText").text());
+  const updatedAt = /オッズ更新時間/.test(update) ? clock(dateOf(page), update) : null;
+  const phase = /締切時オッズ/.test(text($(".tab4_time").text())) ? "closed" : updatedAt ? "open" : "missing";
+  return { phase, cutoff: pageCutoff($, page), updatedAt };
 }
 
 export function parseExhibition(page: Page): Exhibition[] {
