@@ -527,14 +527,14 @@ export class BoatOfficialSource {
     private minIntervalMs = 750,
   ) {}
 
-  async page(url: string): Promise<Page> {
+  async page(url: string, timeoutMs = 12_000): Promise<Page> {
     const at = Math.max(Date.now(), this.nextRequest);
     this.nextRequest = at + this.minIntervalMs;
     if (at > Date.now()) await new Promise((resolve) => setTimeout(resolve, at - Date.now()));
     if (Date.now() < this.backoffUntil) throw new BoatDataMissing("公式サイトのアクセス制限により待機中");
     const response = await this.request(url, {
       redirect: "manual",
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: { "Cache-Control": "no-cache" },
     });
     if (response.status === 429 || response.status === 403 || response.status === 503) {

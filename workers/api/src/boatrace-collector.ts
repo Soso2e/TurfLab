@@ -48,7 +48,8 @@ const RESULT_DELAY = 15 * MINUTE;
 const INITIAL_BANKROLL = 100_000;
 const BET_COST = 2 * BOAT_STAKE;
 const cycleStart = (time: number) => time - time % CYCLE;
-const ODDS_WAIT = 10_000;
+// 公式サイトは新しい接続の1ページ目に8〜10秒かかることがある
+const ODDS_WAIT = 25_000;
 const TRIFECTA_COMBINATIONS = 120;
 /** チャレンジに出題できる行: 結果確定・払戻あり・スタート展示6艇。 */
 const CHALLENGE_WHERE = `json_extract(r.body, '$.result.status') = 'official'
@@ -1242,7 +1243,7 @@ export class BoatCollector {
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const fetched = this.source.page(officialUrl("odds3t", record.date, record.venue, record.number)).then((page) => {
+      const fetched = this.source.page(officialUrl("odds3t", record.date, record.venue, record.number), ODDS_WAIT).then((page) => {
         const prices = parseTrifectaFull(page);
         if (parseOddsStatus(page).phase !== "closed" || !Object.keys(prices).length)
           throw new BoatDataMissing("締切時オッズが未掲載です");

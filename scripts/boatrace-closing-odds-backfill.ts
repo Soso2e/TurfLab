@@ -20,8 +20,7 @@ async function main() {
   const saved = await readFile(values.out, "utf8").catch(() => "");
   if (saved && !saved.endsWith("\n")) await appendFile(values.out, "\n");
   const done = doneKeys(saved);
-  // 過去ページは応答に10秒ほどかかるため、既定より長く待つ。同時接続は1本だけ
-  const source = new BoatOfficialSource((input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(45_000) }), 1500);
+  const source = new BoatOfficialSource(undefined, 1500); // 同時接続は1本だけ
   let requests = 0;
   let failedInRow = 0;
   for (const { date, venue, race } of list) {
@@ -31,7 +30,7 @@ async function main() {
     requests++;
     const target = { id, date, venue, venueName: "", number: race, cutoff: null, entries: [], program: { url: "", fetchedAt: "" } };
     try {
-      const row = toRow({ race: target, kind: "trifecta", slot: "final" }, await source.page(officialUrl("odds3t", date, venue, race)));
+      const row = toRow({ race: target, kind: "trifecta", slot: "final" }, await source.page(officialUrl("odds3t", date, venue, race), 45_000));
       await appendFile(values.out, JSON.stringify(row) + "\n");
       failedInRow = 0;
     } catch (error) {
