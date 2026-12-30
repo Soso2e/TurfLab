@@ -1106,6 +1106,7 @@ export class TurfCoordinator {
       (request.method === "GET" && path === "/api/boatrace/practice/random") ||
       (request.method === "GET" && path === "/api/boatrace/practice/meta") ||
       (request.method === "GET" && path === "/api/boatrace/practice/stats") ||
+      (request.method === "GET" && path.startsWith("/api/boatrace/practice/challenge")) ||
       (request.method === "GET" && path === "/api/keiba/practice/random") ||
       (request.method === "GET" && path === "/api/keiba/practice/meta") ||
       (request.method === "GET" && path === "/api/keiba/practice/stats")) return handle();

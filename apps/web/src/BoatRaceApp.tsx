@@ -7,11 +7,12 @@ import {
 } from "../../../packages/shared/src/boatrace-b11";
 import { type ExhibitionTendency } from "../../../packages/shared/src/boatrace-b13-v2";
 import { HYDROENS_SELECTION_REASONS, type HydroEnsSelection } from "../../../packages/shared/src/hydroens-selection";
-import { IconCalendar, IconChart, IconRace, IconTable } from "./Icons";
+import { IconCalendar, IconChart, IconRace, IconTable, IconZap } from "./Icons";
 import { RubberDock, type RubberDockItem } from "./RubberDock";
 import { SportSwitch, TurfLink, navigateTo } from "./SportNavigation";
 import { BoatRaceAiPanel } from "./BoatRaceAiPanel";
 const ResearchStudio = lazy(() => import("./ResearchStudio").then(module => ({ default: module.ResearchStudio })));
+const BoatChallenge = lazy(() => import("./BoatChallenge").then(module => ({ default: module.BoatChallenge })));
 const PracticePortal = lazy(() => import("./PracticePortal").then(module => ({ default: module.PracticePortal })));
 import {
   filterAndSortBoatRaces,
@@ -597,6 +598,8 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   const [loaded, setLoaded] = useState<{ key: string; data?: Data; error?: string }>();
   const path = pathname.slice(BASE.length).replace(/\/$/, "") || "/";
   const day = path.match(/^\/races\/(\d{4}-\d{2}-\d{2})$/)?.[1] ?? today();
+  // 競艇ダッシュボードの一覧・収集状態を使わない画面
+  const isToolPage = path === "/studio" || path === "/practice" || path === "/challenge";
   const isRaceList = path === "/" || path === "/races" || /^\/races\/\d{4}-\d{2}-\d{2}$/.test(path);
   function changeDay(value: string) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
@@ -616,16 +619,17 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   const data = loaded?.key === dataKey ? loaded.data : undefined;
   const loadError = loaded?.key === dataKey ? loaded.error : undefined;
   const bankroll = status?.bankroll;
-  const dockActiveId = path.startsWith("/races") ? "races" : path === "/stats" ? "stats" : path === "/history" ? "history" : "home";
+  const dockActiveId = path.startsWith("/races") ? "races" : path === "/stats" ? "stats" : path === "/history" ? "history" : path === "/challenge" ? "challenge" : "home";
   const dockItems: RubberDockItem[] = [
     { id: "home", title: "ホーム", icon: IconChart, href: BASE },
     { id: "races", title: "レース", icon: IconRace, href: `${BASE}/races` },
     { id: "stats", title: "統計", icon: IconTable, href: `${BASE}/stats` },
     { id: "history", title: "履歴", icon: IconCalendar, href: `${BASE}/history` },
+    { id: "challenge", title: "練習", icon: IconZap, href: `${BASE}/challenge` },
   ];
 
   useEffect(() => {
-    if (!token || path === "/studio" || path === "/practice") return;
+    if (!token || isToolPage) return;
     let controller: AbortController | undefined;
     function load() {
       controller?.abort();
@@ -650,7 +654,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
     load();
     const timer = window.setInterval(load, 20_000);
     return () => { controller?.abort(); window.clearInterval(timer); };
-  }, [token, dataKey, endpoint, refresh, path]);
+  }, [token, dataKey, endpoint, refresh, isToolPage]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -699,6 +703,9 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
   let content: ReactNode;
   if (path === "/studio") content = <Suspense fallback={<p role="status">研究スタジオを読み込み中</p>}>
     <ResearchStudio token={token} />
+  </Suspense>;
+  else if (path === "/challenge") content = <Suspense fallback={<p role="status">練習モードを読み込み中</p>}>
+    <BoatChallenge token={token} />
   </Suspense>;
   else if (path === "/practice") content = <Suspense fallback={<p role="status">答え合わせ学習ポータルを読み込み中</p>}>
     <PracticePortal token={token} />
@@ -1009,7 +1016,7 @@ export function BoatRaceApp({ pathname }: { pathname: string }) {
         </form>
         <small>競艇分析ノートは公式番組・展示情報・精算結果を記録します。</small>
       </section> : <>
-        {path !== "/studio" && path !== "/practice" && <div className="boat-collection">
+        {!isToolPage && <div className="boat-collection">
           <span className="boat-collection-status">
             <span className={`boat-dot ${status?.enabled ? "is-live" : ""}`} aria-hidden="true" />
             公式データ {status ? status.enabled ? "自動収集中" : "自動収集停止中" : "状態確認中"}

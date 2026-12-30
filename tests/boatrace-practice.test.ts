@@ -7,6 +7,9 @@ import {
   parsePracticeCheckRequest,
 } from "../packages/shared/src/boatrace-practice";
 import type { BoatRecord } from "../packages/shared/src/boatrace";
+import {
+  challengeRange, countChallengeRaces, monthsBefore, monthsBetween, rankOdds, startSeconds,
+} from "../packages/shared/src/boatrace-challenge";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
 import { parseAllResultPayouts } from "../workers/api/src/boatrace-official";
 
@@ -257,14 +260,35 @@ describe("boatrace practice shared logic", () => {
   });
 });
 
+describe("boatrace challenge helpers", () => {
+  const meta = {
+    minDate: "2026-10-05", maxDate: "2026-12-31",
+    days: { "2026-10-05": { "02": 3 }, "2026-11-30": { "02": 1, "14": 2 }, "2026-12-31": { "14": 4 } },
+  };
+  it("turns the period choice into a date range within the archive", () => {
+    expect(monthsBefore("2026-03-31", 1)).toBe("2026-02-28");
+    expect(monthsBefore("2026-01-15", 3)).toBe("2025-10-15");
+    expect(monthsBetween("2025-11-23", "2026-02-01")).toEqual(["2025-11", "2025-12", "2026-01", "2026-02"]);
+    const custom = { from: "2026-12", to: "2026-11" };
+    expect(challengeRange("1m", meta, custom)).toEqual({ from: "2026-11-30", to: "2026-12-31" });
+    expect(challengeRange("3m", meta, custom)).toEqual({ from: "2026-10-05", to: "2026-12-31" });
+    expect(challengeRange("custom", meta, custom)).toEqual({ from: "2026-11-01", to: "2026-12-31" });
+    expect(challengeRange("all", { minDate: null, maxDate: null }, custom)).toBeNull();
+    expect(countChallengeRaces(meta, { from: "2026-11-01", to: "2026-12-31" })).toEqual({ "02": 1, "14": 6 });
+  });
+  it("ranks odds and reads exhibition start times", () => {
+    expect(rankOdds({ "1-2-3": 8, "1-3-2": 8, "2-1-3": 5.1, "3-1-2": 9, "4-1-2": 0 }).map((r) => [r.combination, r.rank]))
+      .toEqual([["2-1-3", 1], ["1-2-3", 2], ["1-3-2", 2], ["3-1-2", 4]]);
+    expect(["F.02", ".10", "0.15", "L", null].map(startSeconds)).toEqual([-0.02, 0.1, 0.15, null, null]);
+  });
+});
+
 describe("boatrace practice API endpoints", () => {
-  const seedCollector = async () => {
+  const seedCollector = async (page: (url: string) => Promise<{ html: string; evidence: { url: string; fetchedAt: string } }> = async () => {
+    throw new Error("offline");
+  }) => {
     const { state } = fakeState();
-    const source = {
-      page: async () => {
-        throw new Error("offline");
-      },
-    };
+    const source = { page };
     const collector = new BoatCollector(state, source);
 
     const r1 = makeSampleRecord();
@@ -364,6 +388,73 @@ describe("boatrace practice API endpoints", () => {
       new Request("https://internal/api/boatrace/practice/random?venue=14&a1Count=3"),
     );
     expect(notFoundRes.status).toBe(404);
+  });
+
+  const challenge = (collector: BoatCollector, path = "") =>
+    collector.route(new Request(`https://internal/api/boatrace/practice/challenge${path}`));
+
+  it("draws a challenge race by venue and period without leaking the result", async () => {
+    const collector = await seedCollector();
+    const meta = await (await challenge(collector, "/meta")).json();
+    // 結果が未確定の 03-3 は数えない
+    expect(meta).toEqual({ minDate: "2026-12-08", maxDate: "2026-12-08", days: { "2026-12-08": { "03": 1, "14": 1 } } });
+
+    const res = await challenge(collector, "?from=2026-12-01&to=2026-12-31&venues=14,24");
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text).race.raceId).toBe("2026-12-08-14-1");
+    expect(text).not.toMatch(/1240|逃げ|finishes|payout/);
+
+    // 出題済みは避け、それしか残っていなければ再び出す
+    const both = "?from=2026-12-01&to=2026-12-31&venues=03,14&exclude=2026-12-08-14-1";
+    for (let i = 0; i < 5; i++) expect((await (await challenge(collector, both)).json() as { race: { venue: string } }).race.venue).toBe("03");
+    expect((await challenge(collector, `${both},2026-12-08-03-2`)).status).toBe(200);
+
+    expect((await challenge(collector, "?from=2026-11-01&to=2026-11-30&venues=14")).status).toBe(404);
+    expect((await challenge(collector, "?from=2026-12-01&to=2026-12-31&venues=")).status).toBe(400);
+    expect((await challenge(collector, "?from=x&to=2026-12-31&venues=14")).status).toBe(400);
+    expect((await challenge(collector, "?from=2026-12-01&to=2026-12-31&venues=25")).status).toBe(400);
+  });
+
+  it("fetches closing odds once, never treats on-sale odds as closing, and stays playable offline", async () => {
+    const boats = [1, 2, 3, 4, 5, 6];
+    const columns = boats.map((a) => boats.filter((b) => b !== a).flatMap((b) => boats.filter((c) => c !== a && c !== b)
+      .map((c, i) => `${i ? "" : `<td rowspan="4">${b}</td>`}<td>${c}</td><td class="oddsPoint">${a}${b}${c}</td>`)));
+    const table = `<table><thead><tr>${boats.map((b) => `<th>${b}</th><th colspan="2">選手</th>`).join("")}</tr></thead><tbody>${
+      columns[0].map((_, i) => `<tr>${columns.map((col) => col[i]).join("")}</tr>`).join("")}</tbody></table>`;
+    let label = '<p class="tab4_refreshText">オッズ更新時間 08:30</p>';
+    const urls: string[] = [];
+    const collector = await seedCollector(async (url) => {
+      urls.push(url);
+      return { html: label + table, evidence: { url, fetchedAt: "2026-12-30T00:00:00Z" } };
+    });
+    const odds = async () => (await challenge(collector, "/odds?raceId=2026-12-08-14-1")).json() as Promise<{ phase: string; prices: Record<string, number> }>;
+    expect(await odds()).toEqual({ phase: "unavailable", prices: {} });
+    label = '<p class="tab4_time">締切時オッズ</p>';
+    const closing = await odds();
+    expect(closing.phase).toBe("closing");
+    expect(Object.keys(closing.prices)).toHaveLength(120);
+    expect(closing.prices["6-5-4"]).toBe(654);
+    expect(await odds()).toEqual(closing);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain("odds3t?hd=20261208&jcd=14&rno=1");
+
+    expect(await (await challenge(await seedCollector(), "/odds?raceId=2026-12-08-14-1")).json()).toEqual({ phase: "unavailable", prices: {} });
+    expect((await challenge(collector, "/odds?raceId=2026-12-08-03-3")).status).toBe(409);
+    expect((await challenge(collector, "/odds?raceId=nope")).status).toBe(404);
+  });
+
+  it("checks a challenge from saved results only", async () => {
+    let requests = 0;
+    const collector = await seedCollector(async () => { requests++; throw new Error("offline"); });
+    const check = (savedOnly: boolean) => collector.route(new Request("https://internal/api/boatrace/practice/check", {
+      method: "POST",
+      body: JSON.stringify({ raceId: "2026-12-08-14-1", savedOnly, bets: [{ ticketType: "wide", combination: "1-3", amountYen: 100 }] }),
+    }));
+    expect((await check(true)).status).toBe(200);
+    expect(requests).toBe(0);
+    await check(false);
+    expect(requests).toBe(1);
   });
 
   it("checks submitted bets against stored race results and rejects unresulted races", async () => {
