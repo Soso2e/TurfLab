@@ -34,18 +34,18 @@ const api = async (route: string, body?: unknown): Promise<Row> => {
 };
 
 async function main() {
-  const allRacesRes = await api("/db/table/races?limit=100");
-  const allResultsRes = await api("/db/table/race_results?limit=500");
-  const tracksRes = await api("/db/table/tracks?limit=50");
+  const allRacesRes = await api("/db/table/races?limit=1000");
+  const allResultsRes = await api("/db/table/race_results?limit=1000");
+  const tracksRes = await api("/db/table/tracks?limit=100");
   const trackMap = new Map(rows(tracksRes.rows).map((t) => [String(t.track_id), String(t.name)]));
 
   const finishedRaceIds = new Set(
     rows(allResultsRes.rows)
-      .filter((r) => r.official_status === "official")
+      .filter((r) => r.official_status === "official" || r.official_status === "cancelled")
       .map((r) => String(r.race_id)),
   );
 
-  const coursesRes = await api("/db/table/course_layouts?limit=100");
+  const coursesRes = await api("/db/table/course_layouts?limit=1000");
   const courseMap = new Map(rows(coursesRes.rows).map((c) => [String(c.course_id), c]));
 
   const missingRaces = rows(allRacesRes.rows).filter(
