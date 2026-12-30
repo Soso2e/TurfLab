@@ -132,6 +132,44 @@ describe("質問", () => {
     expect((await t.api(t.url())).web_used).toBe(1);
   });
 
+  it("完了の返事だけが届かず送り直されても、回答は1つだけ残る", async () => {
+    const t = await setup(() => ({ reply: "回答です。" }));
+    await t.say("質問");
+    const { job } = await t.api("/race-desk/jobs/claim", { worker_id: "w" });
+    const done = `/race-desk/jobs/${String(obj(job).job_id)}/complete`;
+    await t.api(done, { reply: "回答です。" });
+    expect(obj((await t.api(done, { reply: "回答です。" })).job).status).toBe("completed");
+    expect(rows((await t.api(t.url())).messages).filter((m) => m.role === "assistant")).toHaveLength(1);
+  });
+
+  it("検索結果の要約で答えたときは、出どころとページを開いていないことを添える", async () => {
+    const t = await setup((p): Row => isResearch(p)
+      ? { reply: "良馬場の見込みです。", sources: [], summary_sites: ["netkeiba", "netkeiba", 3] } : { reply: "調べます。", research: "馬場" });
+    await t.say("馬場は？");
+    await t.run();
+    expect((await t.last()).text).toBe("良馬場の見込みです。\n（検索結果の要約によります。出どころ: netkeiba。ページ自体は開いていません）");
+  });
+
+  it("何も補えなかったときは、理由を伝える", async () => {
+    const t = await setup(() => ({ weather: null, going: null, track_notes: [], horses: [], limitations: ["curl.exe の実行は拒否"] }));
+    await t.say(RACE_DESK_FILL_TEXT);
+    await t.run();
+    const text = String((await t.last()).text);
+    expect(text).toContain("公式ページを開いて確かめられた情報だけ");
+    expect(text).not.toContain("curl");
+  });
+
+  it("レース一覧は、レースが増えても同じ表を1回しか読まない", async () => {
+    const t = await setup();
+    await t.register(8);
+    const reads = new Map<string, number>();
+    const list = t.repo.list.bind(t.repo);
+    t.repo.list = async (table) => { reads.set(table, (reads.get(table) ?? 0) + 1); return list(table); };
+    const cards = rows((await t.api(`/races?date=${DAY}`)).races);
+    expect(cards.map((c) => [c.track_name, c.race_number, c.entry_count])).toEqual([["高知", 7, 6], ["高知", 8, 6]]);
+    expect(Math.max(...reads.values())).toBe(1);
+  });
+
   it("ネットで調べられなくても、理由を返して終わる", async () => {
     const t = await setup((p) => { if (isResearch(p)) throw new Error("GEMINI_TIMEOUT"); return { reply: "調べます。", research: "x" }; });
     await t.say("調べて");

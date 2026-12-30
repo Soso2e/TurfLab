@@ -2,7 +2,7 @@
 import path from "node:path";
 import { obj, rows, str, type Row } from "../packages/shared/src/domain";
 import {
-  buildRaceDeskPrompt, buildRaceResearchPrompt, describeFill, parseRaceDeskPlan, parseSources,
+  buildRaceDeskPrompt, buildRaceResearchPrompt, describeFill, parseRaceDeskPlan, parseSources, parseSummarySites,
   type RaceDeskFacts, type RaceDeskMessage, type RaceDeskSource,
 } from "../packages/shared/src/race-desk";
 import { configuredCodexModel } from "./ai-child-env";
@@ -77,7 +77,9 @@ async function answer(job: RaceDeskJobInput, context: RaceDeskRunnerContext, ent
       }), true, "-research");
       const reply = str(found.raw, "reply").slice(0, 2000);
       sources = parseSources(found.raw.sources);
-      parts.push(sources.length ? reply : `${reply}\n（確かめられた出典はありません）`);
+      const sites = parseSummarySites(found.raw.summary_sites);
+      parts.push(sources.length ? reply : `${reply}\n${sites.length
+        ? `（検索結果の要約によります。出どころ: ${sites.join("、")}。ページ自体は開いていません）` : "（確かめられた出典はありません）"}`);
       learned.push(reply);
       usedModel = found.model;
     } catch (error) {
@@ -129,7 +131,13 @@ ${JSON.stringify({
   const conditions = { going: [research.going ?? null, fresh.going ?? null], weather: [research.weather ?? null, fresh.weather ?? null] } as Parameters<typeof describeFill>[2];
   const found = rows(Array.isArray(raw.horses) ? raw.horses : []).some((h) => rows(h.recent_runs ?? []).length || rows(h.jockey_notes ?? []).length);
   if (!found && fresh.going === (research.going ?? null) && fresh.weather === (research.weather ?? null))
-    return { ...describeFill(before, before, conditions), model };
+  {
+    const nothing = describeFill(before, before, conditions);
+    const why = (Array.isArray(raw.limitations) ? raw.limitations : []).find((v): v is string => typeof v === "string" && Boolean(v.trim()));
+    // AIの説明はコマンド名などを含むため、画面には出さずログに残す。
+    if (why) console.warn(`[race-desk] fill found nothing: ${why.trim().slice(0, 200)}`);
+    return { ...nothing, text: `${nothing.text}\n補えるのは、公式ページを開いて確かめられた情報だけです。今回は確かめられたものがありませんでした。`, model };
+  }
 
   // 日次ワーカーと同じ取込口・同じパスで登録する。ワーカーが後で読んでも同じ受領記録が返る。
   const file = `daily/${day}/morning-reference-v${Date.parse(captured) + Number(reference.race_no)}.json`;

@@ -257,6 +257,12 @@ export function parseFrontDeskAnswer(raw: Row): FrontDeskAnswer {
 }
 
 /** AIが返した出馬表1件を、Coreの受入条件に合わせて確かめる。使えない近走は落とし、出馬表の不一致は止める。 */
+/** 近走が少ない馬は点数が動きやすいため、取得の返事で知らせる。 */
+export function shortFormNote(horses: Row[]): string {
+  const short = horses.filter((h) => (h.status ?? "active") === "active" && rows(h.recent_runs ?? []).length < 3).map((h) => `${String(h.horse_number)}番`);
+  return short.length ? `近走が3走未満の馬は${short.join("、")}です。点数は参考程度に見てください。` : "";
+}
+export const SEARCH_SUMMARY_NOTE = "公式ページは開けておらず、検索結果の要約から読んだ値です。買い目を決める前に公式の出馬表と照らし合わせてください。";
 export function checkFetchedRace(raw: Row, target: RaceTarget, day: string, now: string): Row {
   const list = Array.isArray(raw.races) ? rows(raw.races) : [];
   const fail: (reason: string) => never = (reason) => { throw new Error(reason); };
@@ -285,6 +291,8 @@ export function checkFetchedRace(raw: Row, target: RaceTarget, day: string, now:
     race_no: target.race_no,
     race_key_human: `${day}|${target.track}|${target.race_no}R`,
     jurisdiction: detectJurisdiction(target.track),
+    // 公式ページを開いたと明言しない限り、検索結果の要約から読んだものとして扱う。
+    research: { ...research, read_from: research.read_from === "official_page" ? "official_page" : "search_summary" },
     horses: horses.map((h) => ({ ...h, recent_runs: usableRuns(h.recent_runs, day) })),
   };
 }

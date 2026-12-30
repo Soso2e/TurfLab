@@ -1437,7 +1437,10 @@ export class PredictionDeskStore {
         typeof input.worker_id === "string" && input.worker_id.trim()
           ? input.worker_id.trim()
           : "local-worker";
-      const recovered = await this.requeueStaleRunningJobs(now);
+      // 処理中の生存通知では、いま動いているジョブを中断扱いにしない。
+      const recovered = input.busy === true
+        ? { requeued_count: 0, job_ids: [] }
+        : await this.requeueStaleRunningJobs(now);
       return jsonResponse({
         runner: await this.recordHeartbeat(workerId, now, recovered.requeued_count),
         requeued_stale_count: recovered.requeued_count,
