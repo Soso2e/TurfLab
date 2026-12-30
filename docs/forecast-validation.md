@@ -1,6 +1,6 @@
 # 予測精度の検証設計（forecast-v1 / forecast-lab-v1）
 
-更新: 2026-12-27。状態: 実装済み。開発期間のNAR実データで勝率と券種別の回収率を測った（「実データの結果」）。最終ホールドアウトは未使用。
+更新: 2026-12-31。状態: 実装済み。開発期間のNAR実データで勝率と券種別の回収率を測った（「実データの結果」）。最終ホールドアウトは未使用。
 
 目的は機能を増やすことではなく、「数式モデルとAIが独立に予測し、同じ物差しで未使用の時系列データを採点して、改善が本物かを確かめる」ことです。オッズ・人気は、能力評価・展開予測・特徴量のいずれにも使いません（契約で機械的に拒否）。
 
@@ -20,7 +20,7 @@ as-of特徴量（発走前フィールドのみ）──→ 予想者M（数式�
 | 予想者M | `scripts/python/forecast_lab/` | as-of特徴（7群）、条件付きロジット（M0r/M1）、展開モデルP v0、ウォークフォワード、ablation |
 | 評価・統合・発見 | `scripts/forecast-eval.ts` | M/A/統合Eの対比較、AIの温度補正、不一致層別、理由カテゴリ別の追加価値（BH補正）、特徴量レジストリ、write-once台帳 |
 | AI出力 | `scripts/independent-ai-assessment.ts` | プロンプトに `forecast` ブロック（確率・数値順位・理由カテゴリ）を必須化。欠測/不正は印・買い目を壊さず「採点対象外」と記録 |
-| ワーカー配線 | `scripts/local-prediction-worker.ts` | AI予想の保存時に `exchange/forecasts/<日>/<レース>/ai-independent-v2.json` を凍結。`forecast_status` をlabレコードに記録 |
+| ワーカー配線 | `scripts/local-prediction-worker.ts` | AI予想の保存時に 数式M（`math-m1.json`、固定した重み）を先に、次にAI（`ai-independent-v3.json`）を `exchange/forecasts/<日>/<レース>/` に凍結。AIには数式の答え・外部予想・前日の振り返りを渡さない（v2の記録は渡していたので合算しない）。詳細は [learning-db.md](learning-db.md)。`forecast_status` をlabレコードに記録 |
 
 ## 使い方
 
@@ -56,7 +56,7 @@ npm run forecast:report -- --root <exchange> --out forecast-report.json
 
 ## 実データ検証の手順（Windows本番・隔離実行）
 
-前提: `python -m pip install -r scripts\python\requirements-forecast.txt`（numpyのみ。既存のPython処理は標準ライブラリだけで動き続ける。本番Workerのpython環境には入れなくてよい。隔離実行用の環境にだけ入れる）。
+前提: `python -m pip install -r scripts\python\requirements-forecast.txt`（numpyのみ。既存のPython処理は標準ライブラリだけで動き続ける。毎日の数式予想にはWorkerのPython、または `TURFLAB_FORECAST_PYTHON_BIN` で指定したPythonにも必要）。
 
 ```
 pwsh scripts\windows\Run-ForecastBacktest.ps1          # 監査 + devバックテスト(+ablation)。最終20%は触らない

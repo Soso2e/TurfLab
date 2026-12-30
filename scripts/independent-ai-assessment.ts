@@ -21,11 +21,11 @@ forecast:{
 
 export const INDEPENDENT_ASSESSMENT_PROMPT = `
 【出力手順と必須JSON項目（independent-ai-v2 / forecast-v1）】
-オッズ・人気・市場期待値を使わず、python_analytics（当日傾向 same_day_analysis・数理事前予想 math_prediction）を土台に、以下の順で自由に再検討して出力する。
+オッズ・人気・市場期待値・外部予想を使わず、固定資料と python_analytics（当日傾向・コース/騎手/馬の集計）の事実から、以下の順で自分の判断を出力する。数式モデルの予想は別に固定済みで、ここには渡していない（独立に比べるため）。
 1) horse_marks / jockey_marks / partnership_marks: 馬能力・騎手実績・人馬相性をそれぞれ独立評価。根拠不足は「不明」。
 2) scenario_decision: 主展開（slow/middle/high）・隊列・想定上位・覆る条件。
-3) final_marks: 1-2と数理予想を突き合わせて最終印を決定（数理順位と変えた馬は理由を明記）。
-4) ai_bet_decision / ai_bet_picks: "bet" または "skip"。これは仮想比較レーン（real_money:false）であり、name_onlyや一部項目（斤量・馬体重等）の欠測だけを理由に一律 skip にしない。予想根拠が成立すれば "bet" とし、買い目は適用ルール（3連複ベース1,000円・最大10点、自信時は馬連/馬単/3連単可）に従う。重複なし。本当に混戦・根拠薄弱な場合のみ "skip"（[]）。数理予想から変更・維持した理由を ai_bet_reason に書く。
+3) final_marks: 1-2を総合して最終印を決定（馬ごとに理由を明記）。
+4) ai_bet_decision / ai_bet_picks: "bet" または "skip"。これは仮想比較レーン（real_money:false）であり、name_onlyや一部項目（斤量・馬体重等）の欠測だけを理由に一律 skip にしない。予想根拠が成立すれば "bet" とし、買い目は適用ルール（3連複ベース1,000円・最大10点、自信時は馬連/馬単/3連単可）に従う。重複なし。本当に混戦・根拠薄弱な場合のみ "skip"（[]）。買う・見送る理由を ai_bet_reason に書く。
 フィールド:
 horse_marks:[{horse_number,mark,reason,evidence_ids:[]}],
 jockey_marks:[{horse_number,mark,reason,evidence_ids:[],sample_size:null|整数}],
@@ -85,6 +85,25 @@ export function independentAssessment(answer: Row, pack: Row): Row | null {
   };
 }
 
+/**
+ * Who made the AI forecast. v3 (2026-12-31): the prompt no longer contains the math prediction, outside
+ * forecasts or yesterday's unverified review notes. v2 records saw them and are not pooled with v3.
+ */
+export const AI_FORECASTER_ID = "ai-independent-v3";
+
+/** Race identity shared by every forecaster, taken from the fixed pack. */
+export function forecastRace(pack: Row): Forecast["race"] {
+  const race = obj(pack.race ?? {}), course = obj(pack.course ?? {});
+  const track = String(obj(pack.track ?? {}).name ?? "").replace(/競馬場$/u, ""), date = String(race.race_date_jst ?? "");
+  const raceNo = Number(race.race_number ?? NaN);
+  return {
+    race_key_human: `${date}|${track}|${raceNo}R`, date_jst: date, track, race_no: raceNo,
+    distance_m: typeof course.distance_m === "number" ? course.distance_m : null,
+    surface: typeof course.surface === "string" ? course.surface : null,
+    scheduled_start_at_jst: typeof race.scheduled_start_at === "string" ? race.scheduled_start_at : null,
+  };
+}
+
 export interface AiForecastMeta {
   forecasterId: string; modelVersion: string; modelKnowledgeCutoff: string | null;
   generatedAt: string; cutoffAt: string; inputHash: string;
@@ -98,24 +117,16 @@ export type AiForecastResult =
 export function aiForecastFromAnswer(answer: Row, pack: Row, meta: AiForecastMeta): AiForecastResult {
   const block = obj((answer.forecast_block ?? answer.forecast ?? {}) as Row);
   if (!Object.keys(block).length) return { status: "missing" };
-  const race = obj(pack.race ?? {}), track = obj(pack.track ?? {}), course = obj(pack.course ?? {});
   const active = rows(pack.entries).filter((e) => e.status === "active").map((e) => Number(e.horse_number));
   const byNumber = (value: unknown, key: string) => new Map(rows(Array.isArray(value) ? value as Row[] : []).map((r) => [Number(r.horse_number), r[key]]));
   const win = byNumber(block.win_probabilities, "p");
   const top3 = byNumber(block.top3_probabilities, "p");
   const corners = rows(Array.isArray(block.corner_ranks) ? block.corner_ranks as Row[] : []);
   const cornerBy = new Map(corners.map((r) => [Number(r.horse_number), r]));
-  const raceNo = Number(race.race_number ?? NaN);
-  const date = String(race.race_date_jst ?? "");
   const record = {
     schema_version: FORECAST_VERSION, report_type: "race_forecast",
     forecaster: { id: meta.forecasterId, kind: "ai", model_version: meta.modelVersion, model_knowledge_cutoff: meta.modelKnowledgeCutoff },
-    race: {
-      race_key_human: `${date}|${String(track.name ?? "")}|${raceNo}R`, date_jst: date, track: String(track.name ?? ""),
-      race_no: raceNo, distance_m: typeof course.distance_m === "number" ? course.distance_m : null,
-      surface: typeof course.surface === "string" ? course.surface : null,
-      scheduled_start_at_jst: typeof race.scheduled_start_at === "string" ? race.scheduled_start_at : null,
-    },
+    race: forecastRace(pack),
     cutoff_at: meta.cutoffAt, generated_at: meta.generatedAt, input_hash: meta.inputHash,
     inputs_attestation: { odds_used: false, popularity_used: false, external_forecasts_used: false },
     horses: active.map((n) => ({

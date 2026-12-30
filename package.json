@@ -51,6 +51,7 @@
     "keiba:practice-scrape": "node scripts/run-tool.mjs tsx scripts/keiba-practice-scrape.ts",
     "learning:report": "node scripts/run-tool.mjs tsx scripts/learning-report.ts",
     "generate:d1": "tsx scripts/generate-d1.ts",
+    "learning:db": "python scripts/python/learning_db/cli.py",
     "forecast:lock": "node scripts/run-tool.mjs tsx scripts/forecast-eval-cli.ts lock",
     "forecast:result": "node scripts/run-tool.mjs tsx scripts/forecast-eval-cli.ts result",
     "forecast:report": "node scripts/run-tool.mjs tsx scripts/forecast-eval-cli.ts report",

@@ -62,6 +62,30 @@ it("reads odds ZIPs from the owner's archive in place, once", async () => {
   expect(await importNarOdds(home, now)).toMatchObject({ files_imported: 0, observations_added: 0 }); // fingerprint skip
 });
 
+it("reads the official header (賭式, 番号1-3, オッズ(最大)) and leaves monthly archives to the learning DB", async () => {
+  const home = await newHome();
+  await mkdir(path.join(home, "nar-csv-inbox"));
+  await mkdir(path.join(home, "nar-archive"));
+  const official = ["競馬場,競走年月日,レース番号,賭式,番号1,番号2,番号3,オッズ,オッズ（最大）,人気",
+    "大井競馬場,2026/03/01,1,単勝,3,,,2.5,,1", "大井競馬場,2026/03/01,1,複勝,3,0,0,1.2,1.6,1",
+    "大井競馬場,2026/03/01,1,3連単,3,1,2,120.4,,9", "大井競馬場,2026/03/01,1,3連複,3,1,2,31.0,,4"].join("\n");
+  await writeFile(path.join(home, "nar-csv-inbox", "day_odds.csv"), official);
+  const now = new Date("2026-11-22T00:00:00Z");
+  expect(await importNarOdds(home, now)).toMatchObject({ files_imported: 1, observations_added: 4, rows_skipped: 0 });
+  const final = await new OddsStore(home).finalOdds(race);
+  expect(final.find((o) => o.ticket_type === "place")).toMatchObject({ selections: [3], odds: 1.2, odds_high: 1.6 });
+  expect(final.find((o) => o.ticket_type === "trifecta")).toMatchObject({ selections: [3, 1, 2] });
+  expect(final.find((o) => o.ticket_type === "trio")).toMatchObject({ selections: [1, 2, 3] });
+  // Over the size limit: recognised, not stored, and not opened again on the next tick.
+  await writeFile(path.join(home, "nar-archive", "202603_odds.csv"), official.replaceAll("2026/03/01", "2026/03/02"));
+  expect(await importNarOdds(home, now, 3)).toMatchObject({ files_deferred: 1, observations_added: 0 });
+  expect(await importNarOdds(home, now, 3)).toMatchObject({ files_deferred: 0, files_rejected: 0 });
+  // An unreadable archive is reported once, not every five minutes.
+  await writeFile(path.join(home, "nar-archive", "bad_odds.csv"), "a,b\n1,2");
+  expect(await importNarOdds(home, now)).toMatchObject({ files_rejected: 1 });
+  expect(await importNarOdds(home, now)).toMatchObject({ files_rejected: 0 });
+});
+
 it("rejects unknown tables, future races and invalid odds, and logs the failure", async () => {
   const home = await newHome();
   await mkdir(path.join(home, "nar-csv-inbox"));

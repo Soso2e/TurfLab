@@ -156,6 +156,18 @@ export function LocalPredictionStatus({
               {String(obj(obj(obj(state.learning).recorded_probabilities).versus_market).races)}R）
             </p>
           )}
+          {obj(state.learning).forecast_comparison != null && (() => {
+            const comparison = obj(obj(state.learning).forecast_comparison);
+            const loss = comparison.log_loss == null ? null : obj(comparison.log_loss);
+            const n = Number(comparison.races_compared ?? 0);
+            return (
+              <p>
+                数式とAIの勝率くらべ {n}R
+                {loss && <> · 数式 {String(loss.math)} ／ AI {String(loss.ai)} ／ 半々 {String(loss.equal_mix)}（log loss、低いほど良い）</>}
+                {n < 30 && <> · 30Rまでは判定しない</>}
+              </p>
+            );
+          })()}
           <p>時系列検証 {String(obj(state.learning).holdout_races ?? 0)}R · 重み候補 {obj(state.learning).candidate_ready ? "あり（本人承認待ち）" : "なし"}</p>
           {state.learning && obj(state.learning).track_bias_evaluation != null && (() => {
             const bias = obj(obj(state.learning).track_bias_evaluation);

@@ -55,7 +55,7 @@ flowchart LR
 ```mermaid
 flowchart TD
   subgraph MORNING["朝〜日中：収集して積む（3時間枠ごと）"]
-    M0["前日レビューを読む<br/>feedback として注入"]
+    M0["前日レビューを読む<br/>収集の改善にだけ使う"]
     S1["段階1 収集（Gemini）<br/>出馬表から最大3R選定→全頭固定<br/>近走5走・騎手の同場成績"]
     S2["段階2 再評価<br/>欠測だけ補完検索（1Rあたり最大2回）<br/>傾向集計はコードのみ"]
     M0 --> S1 --> S2
@@ -71,7 +71,7 @@ flowchart TD
   S2 --> K3
 
   subgraph PRED["段階3 予想（Codex/Claude）"]
-    X1["外部予想の根拠確認（1回）"]
+    X1["外部予想の確認（1回・表示用）<br/>数式の勝率を固定（コードのみ）"]
     X2["6評価・3展開（固定packのみ・Web再検索禁止）"]
     X3["Core: 固定重みで総合点→locked→読返し"]
     X4["的中狙い600円を固定（plans/-hit.json）"]
@@ -96,7 +96,7 @@ flowchart TD
     R2["Core: saveResult → settle（精算）"]
     R3["outcomes 比較（LLM不使用）"]
     R4["翌日 レビュー: 観測/仮説/未知/検証計画"]
-    R5["learning-report<br/>日付順の学習検証・ROI"]
+    R5["learning-report<br/>日付順の学習検証・ROI<br/>数式とAIの勝率くらべ"]
     R1 --> R2 --> R3 --> R5
     R2 --> R4
   end
@@ -114,13 +114,13 @@ flowchart TD
 | 08:00〜 | GitHub Workerが日次状態を15分ごとに調べ、変化があれば追記 | `state/日付/daily-vN.json`（最大24版/日） |
 | 09:00〜21:00（3時間枠） | 前日レビューを読み、最大3Rを選定→全頭・近走5走・騎手を収集 | `daily/`、個体DB |
 | 午前〜（段階2） | 欠測項目だけ補完検索。傾向集計は常にコード | 個体DB、`research.local_stats` |
-| 〜発走前（段階3） | pack固定→外部予想確認→予想→lock→的中狙い600円を固定 | `packs/`、`predictions/`、`plans/-hit.json` |
+| 〜発走前（段階3） | pack固定→外部予想確認（表示用）→数式の勝率を固定→AI予想（数式・外部予想は見せない）→lock→的中狙い600円を固定 | `packs/`、`predictions/`、`plans/-hit.json` |
 | 発走3時間前〜 | 馬場が未発表なら公式の馬場だけ再確認（競馬場ごと2時間枠で1回）。新しい馬場なら新packで再予想 | 新pack |
 | 発走10分前（段階4・1回だけ） | 馬場・当日傾向・オッズを確認し、期待値買い400円または見送りを**確定**。60分前の取得は行わない。5分周期のため10〜5分前の最初のtickで開始 | `prerace/`、`plans/-evm.json` |
 | lock直後（自動） | 採用版を自動固定し、AIの仮想Bet（1R1,000円）を記録 | Core（採用）、`plans/` |
 | 発走前（任意） | 本人が上乗せBetを登録・訂正（上限なし・残高内） | Core（bet） |
 | 発走1時間後〜 | 公式結果・払戻を確認→保存→精算→outcomes比較 | `results/`、Core、`outcomes/` |
-| 翌日 | レビュー作成。以降の調査と予想のプロンプトに仮説として注入 | `reviews/`、Core `reviews` |
+| 翌日 | レビュー作成。以降の調査のプロンプトにだけ仮説として渡す。予想には渡さない | `reviews/`、Core `reviews` |
 
 呼出し上限（1日）：調査（Gemini）24回、予想（Codex/Claude）6回、結果・レビュー10回。枠ごとに独立し、どれかが尽きても他は止まらない。
 
@@ -138,6 +138,7 @@ flowchart TD
 | | baseline、傾向集計、根拠の充足判定（observed/weak/missing） | `evidence-coverage.ts` ほか |
 | | 総合点・順位（固定重み）、厳密確率（`pl-exact-v1`）、的中狙い/EV買いの組立 | AIは点数を直接決めない |
 | | 検証・lock・読返し・精算・outcomes比較・学習レポート | Core API／スクリプト |
+| | 数式M1の勝率の固定、数式とAIの比較、学習DBの作り直し（1日1回） | [learning-db.md](learning-db.md) |
 | | GitHub同期（packs・state） | 5分/15分周期 |
 
 **AIを減らせる候補（未検討・未実装）**：公式結果のHTMLは `scripts/keiba-html-parser.ts` でコードによる解析ができ、過去分の取込（`import-all-missing-results.ts`）には使われているが、日次のワーカーでは結果確認にAIを使っている。ただし keiba.go.jp は `robots.txt` で一部パスを不許可としており、自動取得の可否はNARへの確認が未実施（[local-cli-operation.md](local-cli-operation.md) の「NAR公式CSV」参照）。したがって、自動取得に寄せるのは許諾確認が先。
