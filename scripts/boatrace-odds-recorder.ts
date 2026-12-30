@@ -18,7 +18,7 @@ export const KINDS = ["trio", "trifecta"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Slot = "t10" | "t5" | "t1" | "final";
 const MINUTE = 60_000;
-/** 公式サイトは新しい接続の1ページ目に8〜10秒かかることがある */
+/** 公式サイトの応答は8〜10秒かかることがある */
 const SLOW_PAGE = 25_000;
 /** 締切からの相対時刻 [開始, 終了)。終了までに取れなければ、その時点は欠測として残す。 */
 const WINDOWS: Record<Slot, readonly [number, number]> = {

@@ -216,11 +216,12 @@ function OddsPanel({ data, ranked, picked, onPick, onRetry }: {
   </section>;
 }
 
-function Play({ race, token, onAnswer, onQuit }: {
+function Play({ race, token, onAnswer, onQuit, onLoaded }: {
   race: PracticePreRaceInfo;
   token: string;
   onAnswer: (result: PracticeCheckResult, picked: string) => void;
   onQuit: () => void;
+  onLoaded: () => void;
 }) {
   const [data, setData] = useState<ChallengeOdds | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -237,6 +238,10 @@ function Play({ race, token, onAnswer, onQuit }: {
       .catch(() => { if (!controller.signal.aborted) setData({ phase: "unavailable", prices: {} }); });
     return () => controller.abort();
   }, [race.raceId, token, attempt]);
+  // この問題のオッズを待ち終えてから、次の問題の先読みを始める
+  const loaded = useRef(onLoaded);
+  loaded.current = onLoaded;
+  useEffect(() => { if (data) loaded.current(); }, [data]);
 
   const ranked = useMemo(() => rankOdds(data?.prices ?? {}), [data]);
   const complete = pick.every((n) => n !== null);
@@ -352,6 +357,7 @@ export function BoatChallenge({ token }: { token: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const seen = useRef<string[]>([]);
+  const upcoming = useRef<{ key: string; race: Promise<PracticePreRaceInfo | null> } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const screen = answer ? "result" : race ? "play" : "setup";
 
@@ -372,11 +378,25 @@ export function BoatChallenge({ token }: { token: string }) {
     setSettings(next); setError("");
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch { /* 保存できなくても遊べる */ }
   }
+  const conditions = (target: { from: string; to: string }) => ({ ...target, venues: settings.venues.join(",") });
+  async function draw(target: { from: string; to: string }) {
+    const query = new URLSearchParams({ ...conditions(target), exclude: seen.current.join(",") });
+    return (await request<{ race: PracticePreRaceInfo }>(`/challenge?${query}`, token)).race;
+  }
+  /** 公式サイトの応答は約9秒かかるため、次の1問とそのオッズだけ先に用意する。 */
+  function prepare(target: { from: string; to: string }) {
+    const key = JSON.stringify(conditions(target));
+    if (upcoming.current?.key === key) return;
+    const next = draw(target).catch(() => null);
+    upcoming.current = { key, race: next };
+    void next.then((found) => found && request(`/challenge/odds?raceId=${found.raceId}`, token)).catch(() => { /* 表示時に取り直す */ });
+  }
   async function start(target: { from: string; to: string }) {
     setLoading(true); setError("");
+    const ready = upcoming.current;
+    upcoming.current = null;
     try {
-      const query = new URLSearchParams({ ...target, venues: settings.venues.join(","), exclude: seen.current.join(",") });
-      const { race: next } = await request<{ race: PracticePreRaceInfo }>(`/challenge?${query}`, token);
+      const next = (ready?.key === JSON.stringify(conditions(target)) ? await ready.race : null) ?? await draw(target);
       seen.current = [...seen.current.filter((id) => id !== next.raceId), next.raceId].slice(-50);
       setRange(target); setAnswer(null); setRace(next);
     } catch (err) { setError(errorText(err)); }
@@ -386,7 +406,7 @@ export function BoatChallenge({ token }: { token: string }) {
 
   return <div className="ch" ref={root}>
     {race && answer ? <Result race={race} {...answer} onHome={home} loading={loading} error={error} onNext={() => { if (range) void start(range); }} />
-      : race ? <Play key={race.raceId} race={race} token={token} onQuit={home} onAnswer={(result, picked) => setAnswer({ result, picked })} />
+      : race ? <Play key={race.raceId} race={race} token={token} onQuit={home} onLoaded={() => { if (range) prepare(range); }} onAnswer={(result, picked) => setAnswer({ result, picked })} />
         : meta ? <Setup meta={meta} settings={settings} onChange={change} onStart={(target) => { void start(target); }} starting={loading} error={error} />
           : error ? <div className="ch-card"><p className="ch-error" role="alert">{error}</p><button type="button" className="ch-ghost" onClick={loadMeta}>もう一度読み込む</button></div>
             : <p className="ch-note" role="status">過去のレースを読み込み中…</p>}
