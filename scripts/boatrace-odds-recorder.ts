@@ -18,6 +18,8 @@ export const KINDS = ["trio", "trifecta"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Slot = "t10" | "t5" | "t1" | "final";
 const MINUTE = 60_000;
+/** 公式サイトの応答は8〜10秒かかることがある */
+const SLOW_PAGE = 25_000;
 /** 締切からの相対時刻 [開始, 終了)。終了までに取れなければ、その時点は欠測として残す。 */
 const WINDOWS: Record<Slot, readonly [number, number]> = {
   t10: [-10 * MINUTE, -5 * MINUTE],
@@ -120,12 +122,12 @@ async function main() {
   if ((await readText(logFile)).split("\n").some((line) => line.includes('"event":"day-done"') && line.includes(`"date":"${date}"`))) return;
 
   const source = new BoatOfficialSource(undefined, 1500);
-  const venues = parseVenues(await source.page(officialUrl("index", date))).filter(({ code }) => wanted.includes(code));
+  const venues = parseVenues(await source.page(officialUrl("index", date), SLOW_PAGE)).filter(({ code }) => wanted.includes(code));
   const races: BoatRace[] = [];
   let programFailed = false;
   for (const { code, name } of venues) {
     try {
-      races.push(...parseProgram(await source.page(officialUrl("raceindex", date, code)), name));
+      races.push(...parseProgram(await source.page(officialUrl("raceindex", date, code), SLOW_PAGE), name));
     } catch (error) {
       programFailed = true;
       await log("program-failed", { venue: code, error: String(error) });
@@ -149,7 +151,7 @@ async function main() {
     const key = taskKey(task.race.id, task.kind, task.slot);
     try {
       const { race } = task;
-      const page = await source.page(officialUrl(task.kind === "trio" ? "odds3f" : "odds3t", race.date, race.venue, race.number));
+      const page = await source.page(officialUrl(task.kind === "trio" ? "odds3f" : "odds3t", race.date, race.venue, race.number), SLOW_PAGE);
       race.cutoff = parseOddsStatus(page).cutoff ?? race.cutoff; // 締切の変更に追従する
       const row = toRow(task, page);
       await appendFile(file, JSON.stringify(row) + "\n");

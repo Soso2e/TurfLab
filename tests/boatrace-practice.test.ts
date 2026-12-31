@@ -431,7 +431,9 @@ describe("boatrace practice API endpoints", () => {
     const odds = async () => (await challenge(collector, "/odds?raceId=2026-12-08-14-1")).json() as Promise<{ phase: string; prices: Record<string, number> }>;
     expect(await odds()).toEqual({ phase: "unavailable", prices: {} });
     label = '<p class="tab4_time">締切時オッズ</p>';
-    const closing = await odds();
+    // 先読みと表示が重なっても、公式サイトへは1回だけ読みに行く
+    const [closing, shared] = await Promise.all([odds(), odds()]);
+    expect(shared).toEqual(closing);
     expect(closing.phase).toBe("closing");
     expect(Object.keys(closing.prices)).toHaveLength(120);
     expect(closing.prices["6-5-4"]).toBe(654);
