@@ -576,8 +576,8 @@ export function parsePracticeCheckRequest(body: unknown): {
   if (typeof raw.raceId !== "string" || !RACE_ID_PATTERN.test(raw.raceId)) {
     throw new Error("raceIdが不正です");
   }
-  if (!Array.isArray(raw.bets) || raw.bets.length > 50) {
-    throw new Error("betsは0〜50件の配列で指定してください");
+  if (!Array.isArray(raw.bets) || raw.bets.length > 120) {
+    throw new Error("betsは0〜120件の配列で指定してください");
   }
   let predictor: string | null = null;
   if (raw.predictor !== undefined && raw.predictor !== null) {
