@@ -48,7 +48,8 @@ const RESULT_DELAY = 15 * MINUTE;
 const INITIAL_BANKROLL = 100_000;
 const BET_COST = 2 * BOAT_STAKE;
 const cycleStart = (time: number) => time - time % CYCLE;
-const ODDS_WAIT = 10_000;
+// 公式サイトの応答は8〜10秒かかることがある
+const ODDS_WAIT = 25_000;
 const TRIFECTA_COMBINATIONS = 120;
 /** チャレンジに出題できる行: 結果確定・払戻あり・スタート展示6艇。 */
 const CHALLENGE_WHERE = `json_extract(r.body, '$.result.status') = 'official'
@@ -1227,6 +1228,27 @@ export class BoatCollector {
     return race ? json({ race }) : json({ error: "この条件で出題できるレースがありません" }, 404);
   }
 
+  /** 取得中の締切時オッズ。先読みと表示が重なっても公式サイトへは1回だけ読みに行く。 */
+  private readonly pendingOdds = new Map<string, Promise<ChallengeOdds["prices"]>>();
+
+  private closingOdds(record: BoatRecord) {
+    const pending = this.pendingOdds.get(record.id);
+    if (pending) return pending;
+    const fetched = (async () => {
+      try {
+        const page = await this.source.page(officialUrl("odds3t", record.date, record.venue, record.number), ODDS_WAIT);
+        const prices = parseTrifectaFull(page);
+        if (parseOddsStatus(page).phase !== "closed" || !Object.keys(prices).length)
+          throw new BoatDataMissing("締切時オッズが未掲載です");
+        this.sql.exec("INSERT OR REPLACE INTO boat_practice_odds (race_id, fetched_at, body) VALUES (?, ?, ?)",
+          record.id, page.evidence.fetchedAt, JSON.stringify(prices));
+        return prices;
+      } finally { this.pendingOdds.delete(record.id); }
+    })();
+    this.pendingOdds.set(record.id, fetched);
+    return fetched;
+  }
+
   /** 3連単オッズ。締切前の記録 → 保存済みの締切時オッズ → 公式サイト（1ページ）の順に使う。 */
   private async challengeOdds(url: URL) {
     const id = url.searchParams.get("raceId") ?? "";
@@ -1242,15 +1264,7 @@ export class BoatCollector {
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const fetched = this.source.page(officialUrl("odds3t", record.date, record.venue, record.number)).then((page) => {
-        const prices = parseTrifectaFull(page);
-        if (parseOddsStatus(page).phase !== "closed" || !Object.keys(prices).length)
-          throw new BoatDataMissing("締切時オッズが未掲載です");
-        this.sql.exec("INSERT OR REPLACE INTO boat_practice_odds (race_id, fetched_at, body) VALUES (?, ?, ?)",
-          id, page.evidence.fetchedAt, JSON.stringify(prices));
-        return prices;
-      });
-      const prices = await Promise.race([fetched, new Promise<never>((_, reject) => {
+      const prices = await Promise.race([this.closingOdds(record), new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("timeout")), ODDS_WAIT);
       })]);
       return json({ phase: "closing", prices } satisfies ChallengeOdds);
