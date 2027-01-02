@@ -21,10 +21,9 @@ from __future__ import annotations
 import argparse
 import glob
 import json
-import math
 import pathlib
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, Tuple
 
 import numpy as np
 import pandas as pd
