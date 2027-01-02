@@ -99,3 +99,354 @@ export function startSeconds(st: string | null): number | null {
   const seconds = Number(`0.${match[2]}`);
   return match[1].toUpperCase() === "F" ? -seconds : seconds;
 }
+
+/** 仮想残金の初期値（円）。実購入は行わない練習専用。 */
+export const DEFAULT_CHALLENGE_BALANCE_YEN = 10_000;
+export const MAX_CHALLENGE_BALANCE_YEN = 100_000_000;
+export const MAX_CHALLENGE_HISTORY_ITEMS = 200;
+
+export interface ChallengeBetItem {
+  combination: string;
+  amountYen: number;
+}
+
+export type ChallengeLedgerKind = "init" | "set" | "reset" | "bet";
+
+export interface ChallengeLedgerEntry {
+  id: string;
+  at: string;
+  kind: ChallengeLedgerKind;
+  label: string;
+  raceId?: string;
+  date?: string;
+  betCount?: number;
+  hitCount?: number;
+  refundCount?: number;
+  stakeYen: number;
+  payoutYen: number;
+  netYen: number;
+  balanceBefore: number;
+  balanceAfter: number;
+}
+
+export interface ChallengeBankrollState {
+  initialBalanceYen: number;
+  balanceYen: number;
+  history: ChallengeLedgerEntry[];
+}
+
+export function parseChallengeBalanceInput(raw: string | number): number | null {
+  const text = typeof raw === "number" ? String(raw) : raw.normalize("NFKC").replaceAll(",", "").trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_CHALLENGE_BALANCE_YEN) return null;
+  if (value % CHALLENGE_STAKE_YEN !== 0) return null;
+  return value;
+}
+
+function makeLedgerId(kind: ChallengeLedgerKind, at: string, salt = ""): string {
+  return `${kind}-${at}-${salt || Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function createInitialBankroll(
+  initialBalanceYen = DEFAULT_CHALLENGE_BALANCE_YEN,
+  at = new Date().toISOString(),
+): ChallengeBankrollState {
+  const safeInitial = parseChallengeBalanceInput(initialBalanceYen) ?? DEFAULT_CHALLENGE_BALANCE_YEN;
+  return {
+    initialBalanceYen: safeInitial,
+    balanceYen: safeInitial,
+    history: [
+      {
+        id: makeLedgerId("init", at, "0"),
+        at,
+        kind: "init",
+        label: "初期残金",
+        stakeYen: 0,
+        payoutYen: 0,
+        netYen: 0,
+        balanceBefore: safeInitial,
+        balanceAfter: safeInitial,
+      },
+    ],
+  };
+}
+
+export function loadChallengeBankroll(raw: unknown): ChallengeBankrollState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return createInitialBankroll();
+  }
+  const obj = raw as Partial<ChallengeBankrollState>;
+  const initialBalanceYen = parseChallengeBalanceInput(obj.initialBalanceYen ?? DEFAULT_CHALLENGE_BALANCE_YEN)
+    ?? DEFAULT_CHALLENGE_BALANCE_YEN;
+  const balanceYen = parseChallengeBalanceInput(obj.balanceYen ?? initialBalanceYen) ?? initialBalanceYen;
+  const history = Array.isArray(obj.history)
+    ? obj.history
+        .filter((item): item is ChallengeLedgerEntry => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+          const row = item as Partial<ChallengeLedgerEntry>;
+          return (
+            typeof row.id === "string" &&
+            typeof row.at === "string" &&
+            (row.kind === "init" || row.kind === "set" || row.kind === "reset" || row.kind === "bet") &&
+            typeof row.label === "string" &&
+            typeof row.stakeYen === "number" &&
+            typeof row.payoutYen === "number" &&
+            typeof row.netYen === "number" &&
+            typeof row.balanceBefore === "number" &&
+            typeof row.balanceAfter === "number"
+          );
+        })
+        .slice(-MAX_CHALLENGE_HISTORY_ITEMS)
+    : [];
+  if (history.length === 0) {
+    return {
+      initialBalanceYen,
+      balanceYen,
+      history: [
+        {
+          id: makeLedgerId("init", new Date().toISOString(), "0"),
+          at: new Date().toISOString(),
+          kind: "init",
+          label: "開始残金",
+          stakeYen: 0,
+          payoutYen: 0,
+          netYen: 0,
+          balanceBefore: balanceYen,
+          balanceAfter: balanceYen,
+        },
+      ],
+    };
+  }
+  return { initialBalanceYen, balanceYen, history };
+}
+
+export function updateBankrollInitial(
+  state: ChallengeBankrollState,
+  initialBalanceYen: number,
+): ChallengeBankrollState {
+  const parsed = parseChallengeBalanceInput(initialBalanceYen);
+  if (parsed === null) {
+    throw new Error("初期残金は0円以上の100円単位で入力してください");
+  }
+  return { ...state, initialBalanceYen: parsed };
+}
+
+export function setBankrollBalance(
+  state: ChallengeBankrollState,
+  balanceYen: number,
+  at = new Date().toISOString(),
+): ChallengeBankrollState {
+  const parsed = parseChallengeBalanceInput(balanceYen);
+  if (parsed === null) {
+    throw new Error("残金は0円以上の100円単位で入力してください");
+  }
+  const entry: ChallengeLedgerEntry = {
+    id: makeLedgerId("set", at),
+    at,
+    kind: "set",
+    label: "残金を変更",
+    stakeYen: 0,
+    payoutYen: 0,
+    netYen: parsed - state.balanceYen,
+    balanceBefore: state.balanceYen,
+    balanceAfter: parsed,
+  };
+  return {
+    ...state,
+    balanceYen: parsed,
+    history: [...state.history, entry].slice(-MAX_CHALLENGE_HISTORY_ITEMS),
+  };
+}
+
+export function resetBankroll(
+  state: ChallengeBankrollState,
+  initialBalanceYen = state.initialBalanceYen,
+  at = new Date().toISOString(),
+): ChallengeBankrollState {
+  const parsed = parseChallengeBalanceInput(initialBalanceYen);
+  if (parsed === null) {
+    throw new Error("初期残金は0円以上の100円単位で入力してください");
+  }
+  return {
+    initialBalanceYen: parsed,
+    balanceYen: parsed,
+    history: [
+      {
+        id: makeLedgerId("reset", at, "0"),
+        at,
+        kind: "reset",
+        label: "リセット",
+        stakeYen: 0,
+        payoutYen: 0,
+        netYen: 0,
+        balanceBefore: parsed,
+        balanceAfter: parsed,
+      },
+    ],
+  };
+}
+
+export function applyChallengeBetSettlement(
+  state: ChallengeBankrollState,
+  params: {
+    raceId: string;
+    date: string;
+    label: string;
+    betCount: number;
+    hitCount: number;
+    refundCount: number;
+    stakeYen: number;
+    payoutYen: number;
+    at?: string;
+  },
+): { nextState: ChallengeBankrollState; entry: ChallengeLedgerEntry; balanceAfterPurchase: number } {
+  const { stakeYen, payoutYen } = params;
+  if (!Number.isSafeInteger(stakeYen) || stakeYen < 0) {
+    throw new Error("購入金額が不正です");
+  }
+  if (!Number.isSafeInteger(payoutYen) || payoutYen < 0) {
+    throw new Error("払戻金額が不正です");
+  }
+  if (stakeYen > state.balanceYen) {
+    throw new Error("仮想残金が不足しています");
+  }
+  const at = params.at ?? new Date().toISOString();
+  const balanceBefore = state.balanceYen;
+  const balanceAfterPurchase = balanceBefore - stakeYen;
+  const balanceAfter = balanceAfterPurchase + payoutYen;
+  const entry: ChallengeLedgerEntry = {
+    id: makeLedgerId("bet", at, params.raceId),
+    at,
+    kind: "bet",
+    label: params.label,
+    raceId: params.raceId,
+    date: params.date,
+    betCount: params.betCount,
+    hitCount: params.hitCount,
+    refundCount: params.refundCount,
+    stakeYen,
+    payoutYen,
+    netYen: payoutYen - stakeYen,
+    balanceBefore,
+    balanceAfter,
+  };
+  return {
+    nextState: {
+      ...state,
+      balanceYen: balanceAfter,
+      history: [...state.history, entry].slice(-MAX_CHALLENGE_HISTORY_ITEMS),
+    },
+    entry,
+    balanceAfterPurchase,
+  };
+}
+
+export function addChallengeBet(
+  bets: ChallengeBetItem[],
+  combination: string,
+  defaultAmountYen = CHALLENGE_STAKE_YEN,
+): ChallengeBetItem[] {
+  if (bets.some((b) => b.combination === combination)) return bets;
+  return [...bets, { combination, amountYen: defaultAmountYen }];
+}
+
+export function toggleChallengeBet(
+  bets: ChallengeBetItem[],
+  combination: string,
+  defaultAmountYen = CHALLENGE_STAKE_YEN,
+): ChallengeBetItem[] {
+  if (bets.some((b) => b.combination === combination)) {
+    return bets.filter((b) => b.combination !== combination);
+  }
+  return [...bets, { combination, amountYen: defaultAmountYen }];
+}
+
+export function updateChallengeBetAmount(
+  bets: ChallengeBetItem[],
+  combination: string,
+  amountYen: number,
+): ChallengeBetItem[] {
+  return bets.map((b) => (b.combination === combination ? { ...b, amountYen } : b));
+}
+
+export function removeChallengeBet(bets: ChallengeBetItem[], combination: string): ChallengeBetItem[] {
+  return bets.filter((b) => b.combination !== combination);
+}
+
+export interface ChallengeBetSummary {
+  betCount: number;
+  totalStakeYen: number;
+  remainingAfterStakeYen: number;
+  canAfford: boolean;
+  hasInvalidAmount: boolean;
+  canSubmit: boolean;
+  error: string | null;
+}
+
+export function summarizeChallengeBets(
+  bets: ChallengeBetItem[],
+  balanceYen: number,
+): ChallengeBetSummary {
+  const betCount = bets.length;
+  const hasInvalidAmount = bets.some(
+    (b) => !Number.isSafeInteger(b.amountYen) || b.amountYen < 100 || b.amountYen > 1_000_000 || b.amountYen % 100 !== 0,
+  );
+  const totalStakeYen = bets.reduce((sum, b) => sum + (Number.isFinite(b.amountYen) ? Math.max(0, b.amountYen) : 0), 0);
+  const remainingAfterStakeYen = balanceYen - totalStakeYen;
+  const canAfford = totalStakeYen <= balanceYen;
+
+  let error: string | null = null;
+  if (betCount === 0) error = null;
+  else if (hasInvalidAmount) error = "金額は100円単位（100〜1,000,000円）で指定してください";
+  else if (!canAfford) error = `残金が${(totalStakeYen - balanceYen).toLocaleString("ja-JP")}円不足しています`;
+
+  return {
+    betCount,
+    totalStakeYen,
+    remainingAfterStakeYen,
+    canAfford,
+    hasInvalidAmount,
+    canSubmit: betCount > 0 && !hasInvalidAmount && canAfford,
+    error,
+  };
+}
+
+export function estimateChallengePayout(
+  amountYen: number,
+  oddsValue: number | null | undefined,
+): number | null {
+  if (typeof oddsValue !== "number" || !Number.isFinite(oddsValue) || oddsValue <= 0) return null;
+  if (!Number.isFinite(amountYen) || amountYen <= 0) return null;
+  return Math.floor(amountYen * oddsValue);
+}
+
+export interface ChallengeChartPoint {
+  index: number;
+  balance: number;
+  label: string;
+  kind: ChallengeLedgerKind;
+}
+
+export function buildChallengeChartPoints(
+  history: ChallengeLedgerEntry[],
+  fallbackBalance: number,
+): ChallengeChartPoint[] {
+  if (history.length === 0) {
+    return [{ index: 0, balance: fallbackBalance, label: "開始", kind: "init" }];
+  }
+  const first = history[0];
+  const points: ChallengeChartPoint[] = [];
+  if (first.kind === "bet" || first.kind === "set") {
+    points.push({ index: 0, balance: first.balanceBefore, label: "開始前", kind: "init" });
+  }
+  for (const row of history) {
+    points.push({
+      index: points.length,
+      balance: row.balanceAfter,
+      label: row.label,
+      kind: row.kind,
+    });
+  }
+  return points;
+}

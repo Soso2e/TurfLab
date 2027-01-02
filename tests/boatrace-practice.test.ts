@@ -8,7 +8,27 @@ import {
 } from "../packages/shared/src/boatrace-practice";
 import type { BoatRecord } from "../packages/shared/src/boatrace";
 import {
-  challengeRange, countChallengeRaces, monthsBefore, monthsBetween, rankOdds, startSeconds,
+  DEFAULT_CHALLENGE_BALANCE_YEN,
+  addChallengeBet,
+  applyChallengeBetSettlement,
+  buildChallengeChartPoints,
+  challengeRange,
+  countChallengeRaces,
+  createInitialBankroll,
+  estimateChallengePayout,
+  loadChallengeBankroll,
+  monthsBefore,
+  monthsBetween,
+  parseChallengeBalanceInput,
+  rankOdds,
+  removeChallengeBet,
+  resetBankroll,
+  setBankrollBalance,
+  startSeconds,
+  summarizeChallengeBets,
+  toggleChallengeBet,
+  updateBankrollInitial,
+  updateChallengeBetAmount,
 } from "../packages/shared/src/boatrace-challenge";
 import { BoatCollector } from "../workers/api/src/boatrace-collector";
 import { parseAllResultPayouts } from "../workers/api/src/boatrace-official";
@@ -280,6 +300,115 @@ describe("boatrace challenge helpers", () => {
     expect(rankOdds({ "1-2-3": 8, "1-3-2": 8, "2-1-3": 5.1, "3-1-2": 9, "4-1-2": 0 }).map((r) => [r.combination, r.rank]))
       .toEqual([["2-1-3", 1], ["1-2-3", 2], ["1-3-2", 2], ["3-1-2", 4]]);
     expect(["F.02", ".10", "0.15", "L", null].map(startSeconds)).toEqual([-0.02, 0.1, 0.15, null, null]);
+  });
+
+  it("manages virtual bankroll settings, resets, deductions, payouts, and history", () => {
+    expect(parseChallengeBalanceInput("10,000")).toBe(10_000);
+    expect(parseChallengeBalanceInput("0")).toBe(0);
+    expect(parseChallengeBalanceInput("150")).toBeNull();
+    expect(parseChallengeBalanceInput("-100")).toBeNull();
+
+    const init = createInitialBankroll(DEFAULT_CHALLENGE_BALANCE_YEN, "2027-01-01T00:00:00Z");
+    expect(init.balanceYen).toBe(10_000);
+    expect(init.history).toHaveLength(1);
+
+    const updatedInit = updateBankrollInitial(init, 50_000);
+    expect(updatedInit.initialBalanceYen).toBe(50_000);
+    expect(updatedInit.balanceYen).toBe(10_000);
+
+    const manuallySet = setBankrollBalance(updatedInit, 20_000, "2027-01-01T00:01:00Z");
+    expect(manuallySet.balanceYen).toBe(20_000);
+    expect(manuallySet.history.at(-1)?.kind).toBe("set");
+    expect(manuallySet.history.at(-1)?.netYen).toBe(10_000);
+
+    const settled = applyChallengeBetSettlement(manuallySet, {
+      raceId: "2026-12-08-14-1",
+      date: "2026-12-08",
+      label: "鳴門 1R",
+      betCount: 2,
+      hitCount: 1,
+      refundCount: 0,
+      stakeYen: 1_500,
+      payoutYen: 4_200,
+      at: "2027-01-01T00:02:00Z",
+    });
+    expect(settled.balanceAfterPurchase).toBe(18_500);
+    expect(settled.nextState.balanceYen).toBe(22_700);
+    expect(settled.entry.netYen).toBe(2_700);
+
+    expect(() => applyChallengeBetSettlement(settled.nextState, {
+      raceId: "2026-12-08-14-2",
+      date: "2026-12-08",
+      label: "鳴門 2R",
+      betCount: 1,
+      hitCount: 0,
+      refundCount: 0,
+      stakeYen: 30_000,
+      payoutYen: 0,
+    })).toThrow(/残金が不足/);
+
+    const points = buildChallengeChartPoints(settled.nextState.history, settled.nextState.initialBalanceYen);
+    expect(points.map((p) => p.balance)).toEqual([10_000, 20_000, 22_700]);
+
+    const restored = loadChallengeBankroll(JSON.parse(JSON.stringify(settled.nextState)));
+    expect(restored.balanceYen).toBe(22_700);
+    expect(restored.history).toHaveLength(3);
+
+    const afterReset = resetBankroll(restored, 30_000, "2027-01-01T00:03:00Z");
+    expect(afterReset.initialBalanceYen).toBe(30_000);
+    expect(afterReset.balanceYen).toBe(30_000);
+    expect(afterReset.history).toHaveLength(1);
+    expect(afterReset.history[0].kind).toBe("reset");
+  });
+
+  it("supports unlimited trifecta selections within balance and estimates payouts", () => {
+    let bets = addChallengeBet([], "1-2-3", 100);
+    bets = addChallengeBet(bets, "1-2-3", 500); // duplicate ignored
+    expect(bets).toEqual([{ combination: "1-2-3", amountYen: 100 }]);
+    bets = toggleChallengeBet(bets, "1-3-2", 200);
+    expect(bets).toHaveLength(2);
+    bets = updateChallengeBetAmount(bets, "1-2-3", 500);
+    expect(summarizeChallengeBets(bets, 1_000)).toMatchObject({
+      betCount: 2,
+      totalStakeYen: 700,
+      remainingAfterStakeYen: 300,
+      canAfford: true,
+      canSubmit: true,
+    });
+    expect(summarizeChallengeBets(bets, 600)).toMatchObject({
+      canAfford: false,
+      canSubmit: false,
+    });
+    expect(estimateChallengePayout(500, 12.4)).toBe(6_200);
+    expect(estimateChallengePayout(500, undefined)).toBeNull();
+    bets = removeChallengeBet(bets, "1-2-3");
+    expect(bets).toEqual([{ combination: "1-3-2", amountYen: 200 }]);
+  });
+
+  it("accepts up to 120 trifecta bets in parsePracticeCheckRequest", () => {
+    const boats = [1, 2, 3, 4, 5, 6];
+    const allTrifectas: { ticketType: string; combination: string; amountYen: number }[] = [];
+    for (const a of boats) {
+      for (const b of boats) {
+        if (b === a) continue;
+        for (const c of boats) {
+          if (c === a || c === b) continue;
+          allTrifectas.push({ ticketType: "trifecta", combination: `${a}-${b}-${c}`, amountYen: 100 });
+        }
+      }
+    }
+    expect(allTrifectas).toHaveLength(120);
+    const parsed = parsePracticeCheckRequest({
+      raceId: "2026-12-08-14-1",
+      predictor: "チャレンジ",
+      savedOnly: true,
+      bets: allTrifectas,
+    });
+    expect(parsed.bets).toHaveLength(120);
+    expect(() => parsePracticeCheckRequest({
+      raceId: "2026-12-08-14-1",
+      bets: [...allTrifectas, { ticketType: "trifecta", combination: "1-2-3", amountYen: 100 }],
+    })).toThrow(/0〜120件/);
   });
 });
 
