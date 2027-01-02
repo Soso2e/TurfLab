@@ -92,4 +92,4 @@ flowchart TD
   - 各欠損項目に1頭/1R単位の検索ヒント（`query_hint`）と、そのままレポートへ貼れる Markdown 表（`summary_markdown`）を出力
 - [prediction-data-gate.test.ts](../tests/prediction-data-gate.test.ts): 充足時の `ready`、高知9R教訓の1走不足による `fill_required`、発走直前の `provisional`、発走後の `skip` を検証。
 
-※ 既存の `evidenceCoverage` / `formal_allowed` の閾値は破壊的変更を避けて維持しています。次段では `scripts/local-prediction-worker.ts` の `fillGaps` へこのゲートを接続します。
+※ 既存の `evidenceCoverage` / `formal_allowed` の閾値は破壊的変更を避けて維持しています。`scripts/local-prediction-worker.ts` の Stage 2（`fillGaps`）および予想入力の `data_gate` へ接続済みです。

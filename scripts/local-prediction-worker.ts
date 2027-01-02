@@ -36,6 +36,7 @@ import {
 import { OddsStore } from "./nar-odds-store";
 import { oddsView } from "./odds-ev";
 import { completeEvaluations, evidenceCoverage, formalBlockers, provisionalRanking } from "./evidence-coverage";
+import { evaluatePredictionDataGate, type PredictionDataGateResult } from "./prediction-data-gate";
 import {
   fitBlend, fitScale, fitWeights, labOutcome, latestPerRace, learningReport, MIN_TRAIN_RACES,
   outcomeSamples, planOutcome, planOutcomeDetailed, PRIOR_WEIGHTS, walkForwardBlend, type Sample,
@@ -1180,8 +1181,9 @@ ${RACE_RESEARCH_SCHEMA}`,
         // MAX_FILL_ROUNDS times per race; then predict with what there is.
         const runMemory = coverage && !prechecked ? await this.memoryWithCsv(pack, day) : null;
         const runsIncomplete = runMemory != null && runMemory.runs_complete !== true;
-        if (coverage && (!coverage.formal_allowed || runsIncomplete) && !prechecked) {
-          const refreshed = await this.fillGaps(pack, coverage, day, runMemory);
+        let preFillGate = coverage ? evaluatePredictionDataGate(pack, { now }) : null;
+        if (coverage && (!coverage.formal_allowed || runsIncomplete || preFillGate?.status === "fill_required") && !prechecked) {
+          const refreshed = await this.fillGaps(pack, coverage, day, runMemory, preFillGate);
           if (spent()) {
             this.mark(race, 2, refreshed
               ? "不足資料を補完。次の周期で再評価"
@@ -1192,6 +1194,7 @@ ${RACE_RESEARCH_SCHEMA}`,
             output = refreshed;
             pack = obj(output.pack);
             coverage = evidenceCoverage(pack);
+            preFillGate = evaluatePredictionDataGate(pack, { now });
           }
         }
         const beforeStart = Date.parse(str(race, "scheduled_start_at")) > Date.now();
@@ -1209,6 +1212,9 @@ ${RACE_RESEARCH_SCHEMA}`,
         const trends = pack.research
           ? mergeSameDayTrends(rawTrends, sameDayPrior, pack, now.toISOString())
           : null;
+        const dataGate = pack.research
+          ? evaluatePredictionDataGate(pack, { now, trends })
+          : preFillGate;
         // Stage 3: other forecasts are read once per race, on the cheap model, for the race page only.
         // They are not passed to the prediction: its frozen record declares external_forecasts_used=false.
         const beforeExternal = this.cliCalls;
@@ -1284,8 +1290,16 @@ ${RACE_RESEARCH_SCHEMA}`,
                       : "evidence_coverage はコードが固定packから判定した根拠の有無。formal_allowed がtrueのときだけ正式回答にする。falseなら暫定予想として " + blockedShape + " statusがmissingの項目だけnull。weakの項目は弱い根拠だとrationaleに明記して低めの確信で採点し、推測で補わない。\n")
                   : "全馬の全6項目に根拠があるときだけ正式回答にする。1つでも根拠が無ければ正式にせず " + blockedShape + "\n")) +
             (trends ? "trends.track_bias は発走前・同場同日の観測値（AI自身は補正点を加減しない。後段でpaceに±4点以内の機械補正）。\n" : "") +
+            (dataGate ? "data_gate は予想前欠損チェック（3走・通過順・初距離・当日通過順傾向）。不足や初距離がある馬を推測や一般論で補わず、不確実性を明記する。\n" : "") +
             JSON.stringify({ pack, baseline, source_context: sourceContext,
-              ...(coverage ? { evidence_coverage: coverage } : {}), ...(trends ? { trends } : {}),
+              ...(coverage ? { evidence_coverage: coverage } : {}),
+              ...(dataGate ? { data_gate: {
+                status: dataGate.status, ready: dataGate.ready,
+                minutes_to_start: dataGate.minutes_to_start,
+                same_day_bias: dataGate.same_day_bias,
+                missing: dataGate.missing,
+              } } : {}),
+              ...(trends ? { trends } : {}),
               ...(factsOnly ? { python_analytics: factsOnly } : {}) }),
           allowWeb,
         );
@@ -1748,7 +1762,13 @@ JSON: {sources:[{site,source_url,published_at:ISOまたはnull,method:"記者|�
 
   /** Stage 2: one Web search for exactly the factors the coverage marks missing
    * (or weak, except a horse new to the course). Going has its own check. */
-  private async fillGaps(pack: Row, coverage: Row, day: string, memory: Row | null = null) {
+  private async fillGaps(
+    pack: Row,
+    coverage: Row,
+    day: string,
+    memory: Row | null = null,
+    dataGate: PredictionDataGateResult | null = null,
+  ) {
     const race = obj(pack.race);
     const gaps: Row[] = rows(coverage.missing).filter((m) => m.component !== "going" &&
       (m.status === "missing" || m.component !== "course"));
@@ -1757,6 +1777,16 @@ JSON: {sources:[{site,source_url,published_at:ISOまたはnull,method:"記者|�
       if (Number(h.runs_to_find) > 0 || rows(h.missing_fields ?? []).length)
         gaps.push({ horse_number: h.horse_number!, component: "past_runs",
           detail: { runs_to_find: h.runs_to_find, missing_fields: h.missing_fields, saved_runs: h.saved_runs } });
+    // Pre-prediction gate gaps: enforce >=3 recent runs with corner positions per horse.
+    for (const m of dataGate?.missing ?? []) {
+      if (!m.required || (m.item !== "recent_runs" && m.item !== "corner_positions")) continue;
+      if (gaps.some((g) => g.horse_number === m.horse_number && g.component === m.item)) continue;
+      gaps.push({
+        horse_number: m.horse_number,
+        component: m.item,
+        detail: { current: m.current, needed: m.needed, reason: m.reason, query_hint: m.query_hint },
+      });
+    }
     if (!gaps.length) return null;
     const prefix = `${day}-fill-${raceKey(str(race, "race_id"))}-`;
     const key = prefix + str(pack, "pack_hash").slice(0, 16);
@@ -1771,7 +1801,7 @@ JSON: {sources:[{site,source_url,published_at:ISOまたはnull,method:"記者|�
   ...g, horse_name: entries.find((e) => e.horse_number === g.horse_number)?.horse_name ?? null,
   jockey: entries.find((e) => e.horse_number === g.horse_number)?.jockey_name ?? null,
 })))}
-- ability / pace / course / past_runs: その馬の過去走を公式の競走成績表で確認し recent_runs に（日付・競走番号・レース名・場・芝ダ・距離・馬場・天候・頭数・当時の馬番/枠番・着順・通過順・時計・上がり・着差・斤量・騎手・ペース・出典URL）。past_runs の detail に missing_fields がある走は、saved_runs の公式URLを優先し、馬名と当時の馬番を照合したうえで不足項目だけを日付・出典URL付きで返す。
+- ability / pace / course / past_runs / recent_runs / corner_positions: その馬の過去走を公式の競走成績表で確認し recent_runs に（日付・競走番号・レース名・場・芝ダ・距離・馬場・天候・頭数・当時の馬番/枠番・着順・通過順・時計・上がり・着差・斤量・騎手・ペース・出典URL）。recent_runs / corner_positions がある馬は最低3走の着順・コーナー通過順が揃うまで detail.query_hint も使って1頭ずつ確認する。past_runs の detail に missing_fields がある走は、saved_runs の公式URLを優先し、馬名と当時の馬番を照合したうえで不足項目だけを日付・出典URL付きで返す。
 - horse_jockey_course: 騎手の今回の競馬場での成績（公式の騎手リーディングや公開の場別・コース別騎手成績集計など、集計期間・騎乗数・出典URL付き）を jockey_notes に。今回の場で絞れない場合は「全国集計の代用」と明記。
 - draw_weight: 今回の競馬場・距離の枠番別成績（出典・期間・標本数付き）を track_notes に「枠」を含む文で。
 見つからない項目は limitations に理由を書く。
