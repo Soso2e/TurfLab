@@ -1310,15 +1310,36 @@ ${RACE_RESEARCH_SCHEMA}`,
         );
         // Code, not the model, decides: an incomplete answer without local evidence stays provisional,
         // while a complete pre-start AI-supplemented evaluation is accepted as formal for learning.
+        const gateBlocked = Boolean(dataGate && !dataGate.ready);
         const aiComplete = Boolean(answer && !answer.blocked && completeEvaluations(pack, rows(answer.horse_evaluations ?? [])));
-        const heldBack = !this.freeMode && Boolean(answer && !answer.blocked && coverage && !coverage.formal_allowed && !(beforeStart && aiComplete));
+        const heldBack = !this.freeMode && Boolean(
+          answer && !answer.blocked && (
+            gateBlocked ||
+            (coverage && !coverage.formal_allowed && !(beforeStart && aiComplete))
+          ),
+        );
+        const holdSummary = gateBlocked
+          ? `data_gate が未充足（${dataGate!.status}）のため正式予想にせず暫定として保存`
+          : "根拠の欠測があるため正式予想にせず暫定として保存";
+        const dataGateMeta = dataGate
+          ? {
+              status: dataGate.status,
+              ready: dataGate.ready,
+              missing_required_count: dataGate.missing.filter((m) => m.required).length,
+            }
+          : null;
         if (heldBack) {
           this.blockedJobs++;
-          this.jobIssues.push({ job: file, reason: "根拠の欠測があるため正式予想にせず暫定として保存" });
+          this.jobIssues.push({ job: file, reason: holdSummary });
         }
         if (answer?.blocked || (heldBack && answer))
           await this.saveLab(pack, heldBack && answer
-            ? { reason: "根拠の欠測があるため暫定", lab_evaluations: answer.horse_evaluations, hit_picks: answer.hit_picks }
+            ? {
+                reason: holdSummary,
+                lab_evaluations: answer.horse_evaluations,
+                hit_picks: answer.hit_picks,
+                ...(dataGateMeta ? { data_gate: dataGateMeta } : {}),
+              }
             : answer!, day, coverage, "provisional", biasAudit);
         if (answer?.blocked || heldBack)
           this.mark(race, 3, "暫定予想を保存（正式予想ではない）");
@@ -1362,6 +1383,7 @@ ${RACE_RESEARCH_SCHEMA}`,
               hit_picks: answer.hit_picks,
               ai_bet_picks: answer.ai_bet_picks,
               ...((independentAssessment(answer, pack)) ?? {}),
+              ...(dataGateMeta ? { data_gate: dataGateMeta } : {}),
               free_analysis: answer.free_analysis,
               main_pace: answer.main_pace,
               main_pace_reason: answer.main_pace_reason,
