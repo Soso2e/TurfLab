@@ -82,3 +82,14 @@ flowchart TD
 | 4番エコロゼット・5番ダノンアンドレの行き脚比較 | 実際は4・5が先行して失速した展開を想定外とした | 全頭のテン〜1C位置を揃えてから主展開を組む |
 | 当日1R〜8Rのコーナー通過順 | 着順のみ取得し「不良＝前残り」の一般論で進めた | 通過順がなければ当日傾向は「判断不可」として扱う |
 | 1番ロジルーラーの当場1600m未経験リスク | 絶好調騎手＋最内枠を過信して◎1着固定本線にした | 初距離・初条件の馬を軸固定する際は確信度を下げ、欠損と分けて評価する |
+
+## 6. 実装済みモジュール
+
+- [prediction-data-gate.ts](../scripts/prediction-data-gate.ts): 固定 pack と任意で当日トレンドを受け取り、以下を純粋関数で判定する（`evaluatePredictionDataGate`）。
+  - ステータス: `ready` / `fill_required` / `provisional` / `skip`
+  - 必須チェック: レース条件、公式馬場、出走馬基本情報、**全頭の着順付き近走3走以上**、**全頭のコーナー通過順付き近走3走以上**
+  - 注意・推奨チェック: 未経験競馬場（`new_track`）、未経験距離（`new_distance`）、当日同場の通過順トレンド（`observed` / `insufficient` / `missing`）
+  - 各欠損項目に1頭/1R単位の検索ヒント（`query_hint`）と、そのままレポートへ貼れる Markdown 表（`summary_markdown`）を出力
+- [prediction-data-gate.test.ts](../tests/prediction-data-gate.test.ts): 充足時の `ready`、高知9R教訓の1走不足による `fill_required`、発走直前の `provisional`、発走後の `skip` を検証。
+
+※ 既存の `evidenceCoverage` / `formal_allowed` の閾値は破壊的変更を避けて維持しています。次段では `scripts/local-prediction-worker.ts` の `fillGaps` へこのゲートを接続します。
